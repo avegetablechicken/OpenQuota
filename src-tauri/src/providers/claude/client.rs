@@ -36,6 +36,8 @@ pub(crate) const LEGACY_USER_AGENT: &str = "claude-code/2.1.69";
 pub(crate) const OFFICIAL_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// The query of the usage request: banked resets included.
 pub(crate) const USAGE_QUERY: &[(&str, &str)] = &[("cedar_ember", "1")];
+/// The query of the reset status a claim reads first: banked resets, without spend.
+pub(crate) const RESET_STATUS_QUERY: &[(&str, &str)] = &[("cedar_ember", "1"), ("skip_spend", "1")];
 
 /// Claude's usage request as `user_agent`, sent directly or through a relay.
 pub(crate) fn usage_request(
@@ -57,6 +59,39 @@ pub(crate) fn usage_request(
     } else {
         request
     })
+}
+
+/// Claude Code's request for the login's profile, which names its account and organization.
+pub(crate) fn profile_request(url: &str, token: &str) -> UpstreamRequest {
+    UpstreamRequest::get(url)
+        .bearer(token.trim())
+        .header("Accept", "application/json")
+        .header("anthropic-beta", OAUTH_BETA)
+        .header("x-app", "cli")
+        .header("User-Agent", USAGE_USER_AGENT)
+}
+
+/// Claude Code's request to redeem one banked reset; `request_id` makes a retry redeem it at
+/// most once.
+pub(crate) fn redeem_reset_credit_request(
+    url: &str,
+    token: &str,
+    grant_id: &str,
+    request_id: &str,
+) -> UpstreamRequest {
+    UpstreamRequest::post_json(
+        url,
+        &json!({
+            "program": "cedar_ember",
+            "grant_id": grant_id,
+            "request_id": request_id,
+        }),
+    )
+    .bearer(token.trim())
+    .header("Accept", "application/json")
+    .header("anthropic-beta", OAUTH_BETA)
+    .header("x-app", "cli")
+    .header("User-Agent", USAGE_USER_AGENT)
 }
 
 /// Reads a usage answer, with its retry delay and the server clock's offset.
@@ -280,7 +315,7 @@ impl ClaudeClient {
         let (status, body, _, _) = self.fetch_usage_once(
             token,
             &config.usage_url,
-            &[("cedar_ember", "1"), ("skip_spend", "1")],
+            RESET_STATUS_QUERY,
             USAGE_USER_AGENT,
             true,
         )?;
@@ -293,16 +328,14 @@ impl ClaudeClient {
         config: &ClaudeOAuthConfig,
     ) -> Result<(StatusCode, Value), ClaudeError> {
         let started = std::time::Instant::now();
-        let response = self
-            .client
-            .current()
-            .map_err(|_| ClaudeError::ConnectionFailed)?
-            .get(config.profile_url())
-            .bearer_auth(token.trim())
-            .header("Accept", "application/json")
-            .header("anthropic-beta", OAUTH_BETA)
-            .header("x-app", "cli")
-            .header("User-Agent", USAGE_USER_AGENT)
+        let spec = profile_request(&config.profile_url(), token);
+        let response = spec
+            .apply(
+                self.client
+                    .current()
+                    .map_err(|_| ClaudeError::ConnectionFailed)?
+                    .get(&spec.url),
+            )
             .send()
             .map_err(|error| {
                 crate::app_warn!("http", "claude profile request failed (transport)");
@@ -330,21 +363,19 @@ impl ClaudeClient {
         request_id: &str,
     ) -> Result<(StatusCode, Value), ClaudeError> {
         let started = std::time::Instant::now();
-        let response = self
-            .client
-            .current()
-            .map_err(|_| ClaudeError::ConnectionFailed)?
-            .post(config.reset_rate_limits_url(organization_uuid))
-            .bearer_auth(token.trim())
-            .header("Accept", "application/json")
-            .header("anthropic-beta", OAUTH_BETA)
-            .header("x-app", "cli")
-            .header("User-Agent", USAGE_USER_AGENT)
-            .json(&json!({
-                "program": "cedar_ember",
-                "grant_id": grant_id,
-                "request_id": request_id,
-            }))
+        let spec = redeem_reset_credit_request(
+            &config.reset_rate_limits_url(organization_uuid),
+            token,
+            grant_id,
+            request_id,
+        );
+        let response = spec
+            .apply(
+                self.client
+                    .current()
+                    .map_err(|_| ClaudeError::ConnectionFailed)?
+                    .post(&spec.url),
+            )
             .send()
             .map_err(|error| {
                 crate::app_warn!("http", "claude reset-credit redeem failed (transport)");

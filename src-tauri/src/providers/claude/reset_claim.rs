@@ -2,10 +2,9 @@ use std::{collections::HashMap, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
-use serde::Serialize;
 use serde_json::Value;
 
-use crate::models::ResetCreditKind;
+use crate::models::{ResetClaimOutcome, ResetCreditKind};
 
 use super::{
     accounts::{identity_for_scope, profile_matches_identity},
@@ -14,17 +13,6 @@ use super::{
     config,
     mapper::{classify_reset_kind, is_valid_grant_id},
 };
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum ClaudeResetClaimOutcome {
-    Success,
-    NothingToReset,
-    NoCredit,
-    Cooldown,
-    Uncertain,
-    Failed,
-}
 
 pub struct ClaudeResetClaimService {
     client: ClaudeClient,
@@ -67,7 +55,7 @@ impl ClaudeResetClaimService {
         kind: Option<ResetCreditKind>,
         claim_account: &str,
         redeem_request_id: &str,
-    ) -> ClaudeResetClaimOutcome {
+    ) -> ResetClaimOutcome {
         let redeem_request_id = redeem_request_id.trim();
         let scope = ClaudeCredentialScope::Standard;
         let owner_is_current = || identity_for_scope(&scope).as_deref() == Some(claim_account);
@@ -75,13 +63,13 @@ impl ClaudeResetClaimService {
             || claim_account.is_empty()
             || !owner_is_current()
         {
-            return ClaudeResetClaimOutcome::Failed;
+            return ResetClaimOutcome::Failed;
         }
         let config = match oauth_config() {
             Ok(config) => config,
             Err(_) => {
                 crate::app_error!("provider:claude", "reset claim has invalid OAuth settings");
-                return ClaudeResetClaimOutcome::Failed;
+                return ResetClaimOutcome::Failed;
             }
         };
         let candidates = load_candidates(&scope)
@@ -90,12 +78,12 @@ impl ClaudeResetClaimService {
             .collect::<Vec<_>>();
         if candidates.is_empty() {
             crate::app_error!("provider:claude", "reset claim has no usable credentials");
-            return ClaudeResetClaimOutcome::Failed;
+            return ResetClaimOutcome::Failed;
         }
 
         let mut matched = {
             let Ok(cache) = self.matched_grants.lock() else {
-                return ClaudeResetClaimOutcome::Failed;
+                return ResetClaimOutcome::Failed;
             };
             // A new UI request ID must not bypass an unresolved debit for this same offering.
             if cache.values().any(|grant| {
@@ -104,16 +92,16 @@ impl ClaudeResetClaimService {
                     && grant.expiry == expiry
                     && grant.kind == kind
             }) {
-                return ClaudeResetClaimOutcome::Uncertain;
+                return ResetClaimOutcome::Uncertain;
             }
             cache.get(redeem_request_id).cloned()
         };
         if let Some(cached) = &matched {
             if cached.owner_identity != claim_account {
-                return ClaudeResetClaimOutcome::Failed;
+                return ResetClaimOutcome::Failed;
             }
             if cached.uncertain {
-                return ClaudeResetClaimOutcome::Uncertain;
+                return ResetClaimOutcome::Uncertain;
             }
         }
 
@@ -139,7 +127,7 @@ impl ClaudeResetClaimService {
                     Ok(response) => response,
                     Err(_) => {
                         crate::app_error!("provider:claude", "reset claim status request failed");
-                        return ClaudeResetClaimOutcome::Failed;
+                        return ResetClaimOutcome::Failed;
                     }
                 };
                 if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -151,13 +139,13 @@ impl ClaudeResetClaimService {
                         "reset claim status request returned HTTP {}",
                         status.as_u16()
                     );
-                    return ClaudeResetClaimOutcome::Failed;
+                    return ResetClaimOutcome::Failed;
                 }
                 let grant_id = match select_grant(&body, expiry, kind, Utc::now()) {
                     GrantSelection::Matched(grant_id) => grant_id,
-                    GrantSelection::NotLimited => return ClaudeResetClaimOutcome::NothingToReset,
-                    GrantSelection::Cooldown => return ClaudeResetClaimOutcome::Cooldown,
-                    GrantSelection::NoCredit => return ClaudeResetClaimOutcome::NoCredit,
+                    GrantSelection::NotLimited => return ResetClaimOutcome::NothingToReset,
+                    GrantSelection::Cooldown => return ResetClaimOutcome::Cooldown,
+                    GrantSelection::NoCredit => return ResetClaimOutcome::NoCredit,
                 };
                 let grant = MatchedGrant {
                     grant_id,
@@ -168,12 +156,12 @@ impl ClaudeResetClaimService {
                     uncertain: false,
                 };
                 let Ok(mut cache) = self.matched_grants.lock() else {
-                    return ClaudeResetClaimOutcome::Failed;
+                    return ResetClaimOutcome::Failed;
                 };
                 if cache.len() >= 256 {
                     cache.retain(|_, grant| grant.uncertain);
                     if cache.len() >= 256 {
-                        return ClaudeResetClaimOutcome::Failed;
+                        return ResetClaimOutcome::Failed;
                     }
                 }
                 cache.insert(redeem_request_id.to_owned(), grant.clone());
@@ -181,10 +169,10 @@ impl ClaudeResetClaimService {
             }
             // The CLI may have switched logins while the read-only requests were in flight.
             if !owner_is_current() {
-                return ClaudeResetClaimOutcome::Failed;
+                return ResetClaimOutcome::Failed;
             }
             let Some(grant) = &matched else {
-                return ClaudeResetClaimOutcome::Failed;
+                return ResetClaimOutcome::Failed;
             };
             let response = self.client.redeem_reset_credit(
                 token,
@@ -198,7 +186,7 @@ impl ClaudeResetClaimService {
                 Err(_) => {
                     self.mark_uncertain(redeem_request_id);
                     crate::app_error!("provider:claude", "reset claim redeem request failed");
-                    return ClaudeResetClaimOutcome::Uncertain;
+                    return ResetClaimOutcome::Uncertain;
                 }
             };
             if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -208,7 +196,7 @@ impl ClaudeResetClaimService {
             if uncertain {
                 self.mark_uncertain(redeem_request_id);
             }
-            if outcome == ClaudeResetClaimOutcome::Failed {
+            if outcome == ResetClaimOutcome::Failed {
                 crate::app_error!(
                     "provider:claude",
                     "reset claim redeem returned an unsupported response (HTTP {})",
@@ -217,7 +205,7 @@ impl ClaudeResetClaimService {
             }
             return outcome;
         }
-        ClaudeResetClaimOutcome::Failed
+        ResetClaimOutcome::Failed
     }
 
     fn fetch_organization_uuid(
@@ -431,29 +419,29 @@ fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
 
 /// Maps Anthropic's `/api/organizations/{org}/reset_rate_limits` response to an outcome and
 /// whether the server outcome is uncertain (and must block retries with the same request ID).
-fn outcome_from_redeem(status: StatusCode, body: &Value) -> (ClaudeResetClaimOutcome, bool) {
+fn outcome_from_redeem(status: StatusCode, body: &Value) -> (ResetClaimOutcome, bool) {
     if !status.is_success() {
-        return (ClaudeResetClaimOutcome::Uncertain, true);
+        return (ResetClaimOutcome::Uncertain, true);
     }
     let reason = body.get("reason").and_then(Value::as_str);
     if matches!(reason, Some("stamp_indeterminate" | "reset_unconfirmed")) {
-        return (ClaudeResetClaimOutcome::Uncertain, true);
+        return (ResetClaimOutcome::Uncertain, true);
     }
     match body.get("result").and_then(Value::as_str) {
-        Some("reset" | "already_used") => (ClaudeResetClaimOutcome::Success, false),
-        Some("not_limited") => (ClaudeResetClaimOutcome::NothingToReset, false),
-        Some("cooldown") => (ClaudeResetClaimOutcome::Cooldown, false),
+        Some("reset" | "already_used") => (ResetClaimOutcome::Success, false),
+        Some("not_limited") => (ResetClaimOutcome::NothingToReset, false),
+        Some("cooldown") => (ResetClaimOutcome::Cooldown, false),
         Some("ineligible") => {
             let outcome = match reason {
                 Some("no_grant" | "unknown_grant" | "not_next_grant") => {
-                    ClaudeResetClaimOutcome::NoCredit
+                    ResetClaimOutcome::NoCredit
                 }
-                _ => ClaudeResetClaimOutcome::Failed,
+                _ => ResetClaimOutcome::Failed,
             };
             (outcome, false)
         }
-        Some("unavailable") => (ClaudeResetClaimOutcome::Failed, false),
-        _ => (ClaudeResetClaimOutcome::Uncertain, true),
+        Some("unavailable") => (ResetClaimOutcome::Failed, false),
+        _ => (ResetClaimOutcome::Uncertain, true),
     }
 }
 
@@ -463,11 +451,11 @@ mod tests {
     use reqwest::StatusCode;
     use serde_json::json;
 
-    use crate::models::ResetCreditKind;
+    use crate::models::{ResetClaimOutcome, ResetCreditKind};
 
     use super::{
         extract_organization_uuid, is_valid_request_id, outcome_from_redeem, select_grant,
-        ClaudeResetClaimOutcome, GrantSelection,
+        GrantSelection,
     };
 
     #[test]
@@ -590,37 +578,37 @@ mod tests {
     fn maps_redeem_outcomes_and_flags_uncertain_responses() {
         assert_eq!(
             outcome_from_redeem(StatusCode::OK, &json!({"result": "reset"})),
-            (ClaudeResetClaimOutcome::Success, false)
+            (ResetClaimOutcome::Success, false)
         );
         assert_eq!(
             outcome_from_redeem(StatusCode::OK, &json!({"result": "already_used"})),
-            (ClaudeResetClaimOutcome::Success, false)
+            (ResetClaimOutcome::Success, false)
         );
         assert_eq!(
             outcome_from_redeem(StatusCode::OK, &json!({"result": "not_limited"})),
-            (ClaudeResetClaimOutcome::NothingToReset, false)
+            (ResetClaimOutcome::NothingToReset, false)
         );
         assert_eq!(
             outcome_from_redeem(StatusCode::OK, &json!({"result": "cooldown"})),
-            (ClaudeResetClaimOutcome::Cooldown, false)
+            (ResetClaimOutcome::Cooldown, false)
         );
         assert_eq!(
             outcome_from_redeem(
                 StatusCode::OK,
                 &json!({"result": "ineligible", "reason": "not_next_grant"})
             ),
-            (ClaudeResetClaimOutcome::NoCredit, false)
+            (ResetClaimOutcome::NoCredit, false)
         );
         assert_eq!(
             outcome_from_redeem(
                 StatusCode::OK,
                 &json!({"result": "reset", "reason": "stamp_indeterminate"})
             ),
-            (ClaudeResetClaimOutcome::Uncertain, true)
+            (ResetClaimOutcome::Uncertain, true)
         );
         assert_eq!(
             outcome_from_redeem(StatusCode::BAD_GATEWAY, &json!({"result": "reset"})),
-            (ClaudeResetClaimOutcome::Uncertain, true)
+            (ResetClaimOutcome::Uncertain, true)
         );
     }
 }

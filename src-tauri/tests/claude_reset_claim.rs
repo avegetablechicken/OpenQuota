@@ -23,6 +23,17 @@ mod models {
         Partial,
         Unknown,
     }
+
+    /// The production enum, stubbed: the module under test names it from `models`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ResetClaimOutcome {
+        Success,
+        NothingToReset,
+        NoCredit,
+        Cooldown,
+        Uncertain,
+        Failed,
+    }
 }
 
 mod config {
@@ -175,8 +186,8 @@ mod client {
 #[path = "../src/providers/claude/reset_claim.rs"]
 mod reset_claim;
 
-use models::ResetCreditKind;
-use reset_claim::{ClaudeResetClaimOutcome, ClaudeResetClaimService};
+use models::{ResetClaimOutcome, ResetCreditKind};
+use reset_claim::ClaudeResetClaimService;
 
 const ACCOUNT_ID: &str = "account-a";
 const ORG_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -303,7 +314,7 @@ fn claims_matched_grant_after_falling_back_past_stale_login() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Success
+        ResetClaimOutcome::Success
     );
     assert_all_requests_made();
 }
@@ -329,7 +340,7 @@ fn uncertain_outcomes_block_retries_even_with_a_new_request_id() {
                 ACCOUNT_ID,
                 "request-1"
             ),
-            ClaudeResetClaimOutcome::Uncertain
+            ResetClaimOutcome::Uncertain
         );
         // Second call with the same request id must not make any network call.
         assert_eq!(
@@ -339,7 +350,7 @@ fn uncertain_outcomes_block_retries_even_with_a_new_request_id() {
                 ACCOUNT_ID,
                 "request-1"
             ),
-            ClaudeResetClaimOutcome::Uncertain
+            ResetClaimOutcome::Uncertain
         );
         assert_eq!(
             service.claim(
@@ -348,7 +359,7 @@ fn uncertain_outcomes_block_retries_even_with_a_new_request_id() {
                 ACCOUNT_ID,
                 "new-request"
             ),
-            ClaudeResetClaimOutcome::Uncertain
+            ResetClaimOutcome::Uncertain
         );
         assert_all_requests_made();
     }
@@ -357,9 +368,9 @@ fn uncertain_outcomes_block_retries_even_with_a_new_request_id() {
 #[test]
 fn maps_cooldown_and_not_limited_outcomes_without_retrying() {
     for (result, expected) in [
-        ("cooldown", ClaudeResetClaimOutcome::Cooldown),
-        ("not_limited", ClaudeResetClaimOutcome::NothingToReset),
-        ("already_used", ClaudeResetClaimOutcome::Success),
+        ("cooldown", ResetClaimOutcome::Cooldown),
+        ("not_limited", ResetClaimOutcome::NothingToReset),
+        ("already_used", ResetClaimOutcome::Success),
     ] {
         let service = scripted_service(vec![
             ("profile", "stale-token", Some((200, profile_body()))),
@@ -394,7 +405,7 @@ fn refuses_a_stale_card_after_the_cli_switches_accounts() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Failed
+        ResetClaimOutcome::Failed
     );
     assert_all_requests_made();
 }
@@ -420,7 +431,7 @@ fn skips_credentials_of_another_account_even_when_its_grant_would_match() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Success
+        ResetClaimOutcome::Success
     );
     assert_all_requests_made();
 }
@@ -439,7 +450,7 @@ fn refuses_login_switch_during_the_status_request() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Failed
+        ResetClaimOutcome::Failed
     );
     assert_all_requests_made();
 }
@@ -459,7 +470,7 @@ fn retries_the_pinned_grant_after_same_account_token_rotation() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Failed
+        ResetClaimOutcome::Failed
     );
     SCRIPT.with(|script| {
         let mut script = script.borrow_mut();
@@ -481,7 +492,7 @@ fn retries_the_pinned_grant_after_same_account_token_rotation() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Success
+        ResetClaimOutcome::Success
     );
     assert_all_requests_made();
 }
@@ -506,7 +517,7 @@ fn retries_another_login_of_the_same_account_after_redeem_unauthorized() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Success
+        ResetClaimOutcome::Success
     );
     assert_all_requests_made();
 }
@@ -528,7 +539,7 @@ fn refuses_a_different_organization_on_retry() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Failed
+        ResetClaimOutcome::Failed
     );
     assert_all_requests_made();
 }
@@ -558,7 +569,7 @@ fn profile_failures_do_not_hide_later_renewed_credentials_for_a_pinned_grant() {
                 ACCOUNT_ID,
                 "request-1"
             ),
-            ClaudeResetClaimOutcome::Failed
+            ResetClaimOutcome::Failed
         );
         SCRIPT.with(|script| {
             let mut script = script.borrow_mut();
@@ -584,7 +595,7 @@ fn profile_failures_do_not_hide_later_renewed_credentials_for_a_pinned_grant() {
                 ACCOUNT_ID,
                 "request-1"
             ),
-            ClaudeResetClaimOutcome::Success
+            ResetClaimOutcome::Success
         );
         assert_all_requests_made();
     }
@@ -603,7 +614,7 @@ fn exhausted_profile_candidates_fail_without_redeeming() {
             ACCOUNT_ID,
             "request-1"
         ),
-        ClaudeResetClaimOutcome::Failed
+        ResetClaimOutcome::Failed
     );
     assert_all_requests_made();
 }

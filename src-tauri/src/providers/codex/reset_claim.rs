@@ -2,19 +2,10 @@ use std::{collections::HashMap, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
-use serde::Serialize;
 use serde_json::Value;
 
 use super::{auth::CodexAuthState, client::CodexClient};
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum ResetClaimOutcome {
-    Success,
-    NothingToReset,
-    NoCredit,
-    Failed,
-}
+use crate::models::ResetClaimOutcome;
 
 pub struct CodexResetClaimService {
     client: CodexClient,
@@ -231,7 +222,8 @@ mod tests {
     use reqwest::StatusCode;
     use serde_json::json;
 
-    use super::{credit_id_for_expiry, outcome_from_consume, owner_indexes, ResetClaimOutcome};
+    use super::{credit_id_for_expiry, outcome_from_consume, owner_indexes};
+    use crate::models::ResetClaimOutcome;
 
     #[test]
     fn a_matched_credit_is_consumed_only_by_the_account_that_owns_it() {

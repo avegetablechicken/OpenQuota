@@ -13,7 +13,7 @@ pub(crate) const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const PROFILE_URL: &str = "https://chatgpt.com/backend-api/wham/profiles/me";
 pub(crate) const RESET_CREDITS_URL: &str =
     "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
-const CONSUME_RESET_CREDIT_URL: &str =
+pub(crate) const CONSUME_RESET_CREDIT_URL: &str =
     "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
 
 #[derive(Debug, Clone)]
@@ -51,6 +51,29 @@ pub(crate) fn reset_credits_request(
         .header("Accept", "application/json")
         .header("OpenAI-Beta", "codex-1")
         .header("originator", "Codex Desktop");
+    with_account(request, account_id)
+}
+
+/// ChatGPT's request to consume one reset credit; `redeem_request_id` makes a retry consume it
+/// at most once.
+pub(crate) fn consume_reset_credit_request(
+    url: &str,
+    access_token: &str,
+    account_id: Option<&str>,
+    credit_id: &str,
+    redeem_request_id: &str,
+) -> UpstreamRequest {
+    let request = UpstreamRequest::post_json(
+        url,
+        &serde_json::json!({
+            "credit_id": credit_id,
+            "redeem_request_id": redeem_request_id,
+        }),
+    )
+    .bearer(access_token)
+    .header("Accept", "application/json")
+    .header("OpenAI-Beta", "codex-1")
+    .header("originator", "Codex Desktop");
     with_account(request, account_id)
 }
 
@@ -248,22 +271,19 @@ impl CodexClient {
         redeem_request_id: &str,
     ) -> Result<UsageResponse, CodexError> {
         let started = std::time::Instant::now();
-        let mut request = self
-            .client
-            .current()
-            .map_err(|_| CodexError::ConnectionFailed)?
-            .post(&self.consume_reset_credit_url)
-            .bearer_auth(access_token)
-            .header("Accept", "application/json")
-            .header("OpenAI-Beta", "codex-1")
-            .header("originator", "Codex Desktop")
-            .json(&serde_json::json!({
-                "credit_id": credit_id,
-                "redeem_request_id": redeem_request_id,
-            }));
-        if let Some(account_id) = account_id.filter(|value| !value.is_empty()) {
-            request = request.header("ChatGPT-Account-Id", account_id);
-        }
+        let spec = consume_reset_credit_request(
+            &self.consume_reset_credit_url,
+            access_token,
+            account_id,
+            credit_id,
+            redeem_request_id,
+        );
+        let request = spec.apply(
+            self.client
+                .current()
+                .map_err(|_| CodexError::ConnectionFailed)?
+                .post(&spec.url),
+        );
         let response = request.send().map_err(|_| {
             crate::app_warn!("http", "codex reset-credit consume failed (transport)");
             CodexError::ConnectionFailed

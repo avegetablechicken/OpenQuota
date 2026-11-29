@@ -89,6 +89,19 @@ pub enum ResetCreditKind {
     Unknown,
 }
 
+/// How a reset-credit claim ended, whichever account or server it was claimed through.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ResetClaimOutcome {
+    Success,
+    NothingToReset,
+    NoCredit,
+    Cooldown,
+    /// The claim may have been applied; it must not be sent again until a reading settles it.
+    Uncertain,
+    Failed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetCreditDetail {

@@ -16,6 +16,19 @@ macro_rules! app_error {
 
 type CodexError = ();
 
+mod models {
+    /// The production enum, stubbed: the module under test names it from `models`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ResetClaimOutcome {
+        Success,
+        NothingToReset,
+        NoCredit,
+        Cooldown,
+        Uncertain,
+        Failed,
+    }
+}
+
 mod auth {
     #[derive(Clone)]
     pub struct CodexAuthState {
@@ -67,7 +80,8 @@ mod client {
 #[path = "../src/providers/codex/reset_claim.rs"]
 mod reset_claim;
 
-use reset_claim::{CodexResetClaimService, ResetClaimOutcome};
+use models::ResetClaimOutcome;
+use reset_claim::CodexResetClaimService;
 
 struct Response {
     status: StatusCode,

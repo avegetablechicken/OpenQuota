@@ -4,12 +4,11 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::{
     commands::settings::SettingsWatch,
-    models::ResetCreditKind,
+    models::{ResetClaimOutcome, ResetCreditKind},
     notifications::finish_refresh,
     pacing::NotificationEvaluator,
     providers::{
-        claude::reset_claim::{ClaudeResetClaimOutcome, ClaudeResetClaimService},
-        codex::reset_claim::{CodexResetClaimService, ResetClaimOutcome},
+        claude::reset_claim::ClaudeResetClaimService, codex::reset_claim::CodexResetClaimService,
     },
     service::{ProviderService, UsageViewState},
     settings::SettingsService,
@@ -71,7 +70,7 @@ pub async fn claim_claude_reset_credit(
     kind: Option<ResetCreditKind>,
     claim_account: String,
     redeem_request_id: String,
-) -> Result<ClaudeResetClaimOutcome, String> {
+) -> Result<ResetClaimOutcome, String> {
     if !settings
         .enabled_provider_ids()
         .iter()
@@ -87,7 +86,7 @@ pub async fn claim_claude_reset_credit(
     .map_err(|_| "The reset claim could not be completed.".to_owned())?;
 
     // An uncertain debit may have succeeded; refresh once without resending the claim.
-    if outcome != ClaudeResetClaimOutcome::Failed {
+    if outcome != ResetClaimOutcome::Failed {
         let watch = SettingsWatch::new(&settings);
         service.refresh("claude", true).await;
         let state = service.state();
