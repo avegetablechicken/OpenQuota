@@ -65,11 +65,12 @@ function renderResets(providerId: string, accountId?: string) {
   });
 }
 
+/** Which of the two resets, earliest first, offer Use. */
 async function useButtons() {
   await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' }));
-  return screen
-    .getAllByRole('button', { name: /Use reset expiring/ })
-    .map((button) => !(button as HTMLButtonElement).disabled);
+  return [...document.querySelectorAll('.reset-entry')].map(
+    (entry) => entry.querySelector('.reset-use') !== null,
+  );
 }
 
 it('offers a Sub2API account only the Codex reset its server would consume', async () => {

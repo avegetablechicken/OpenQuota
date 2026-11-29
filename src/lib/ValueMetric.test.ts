@@ -317,9 +317,10 @@ describe('ValueMetric', () => {
     expect(screen.getByText('Fable')).toBeInTheDocument();
     expect(screen.getByText('Full')).toBeInTheDocument();
 
+    // Only the usable reset offers Use; the other keeps its countdown on hover.
     const buttons = screen.getAllByRole('button', { name: /Use reset expiring/ });
+    expect(buttons).toHaveLength(1);
     expect(buttons[0]).toBeEnabled();
-    expect(buttons[1]).toBeDisabled();
 
     await fireEvent.click(buttons[0]);
     expect(
@@ -338,7 +339,7 @@ describe('ValueMetric', () => {
     expect(await screen.findByText('Reset applied.')).toBeInTheDocument();
   });
 
-  it('disables Claude claims from older snapshots without an account identity', async () => {
+  it('offers no Claude claim from older snapshots without an account identity', async () => {
     render(ValueMetric, {
       label: 'Rate Limit Resets',
       metric: {
@@ -352,7 +353,8 @@ describe('ValueMetric', () => {
       timeFormat: 'twentyFourHour',
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' }));
-    expect(screen.getByRole('button', { name: /Use reset expiring/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Use reset expiring/ })).not.toBeInTheDocument();
+    expect(screen.getByText('3h')).toBeVisible();
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
@@ -390,9 +392,8 @@ describe('ValueMetric', () => {
       ),
     ).toEqual([expect.stringContaining('Fable'), expect.stringContaining('Full')]);
     const uses = screen.getAllByRole('button', { name: /Use reset expiring/ });
-    expect(uses[0]).toBeDisabled();
-    expect(uses[0]).toHaveAttribute('title', 'Not usable right now');
-    await fireEvent.click(uses[1]);
+    expect(uses).toHaveLength(1);
+    await fireEvent.click(uses[0]);
     await fireEvent.click(screen.getByRole('button', { name: 'Use reset' }));
 
     await waitFor(() =>
@@ -427,8 +428,7 @@ describe('ValueMetric', () => {
     await fireEvent.click(trigger);
     expect(screen.getByText('18d 0h')).toBeVisible();
     const uses = screen.getAllByRole('button', { name: /Use reset expiring/ });
-    expect(uses[1]).toBeDisabled();
-    expect(uses[1]).toHaveAttribute('title', 'The earliest reset is used first');
+    expect(uses).toHaveLength(1);
     await fireEvent.click(uses[0]);
     await fireEvent.click(screen.getByRole('button', { name: 'Use reset' }));
     await waitFor(() =>
@@ -465,16 +465,14 @@ describe('ValueMetric', () => {
       },
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' }));
-    for (const use of screen.getAllByRole('button', { name: /Use reset expiring/ })) {
-      expect(use).toBeEnabled();
-    }
+    const uses = screen.getAllByRole('button', { name: /Use reset expiring/ });
+    expect(uses).toHaveLength(2);
+    for (const use of uses) expect(use).toBeEnabled();
     unmount();
 
     render(ValueMetric, props);
     await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' }));
-    for (const use of screen.getAllByRole('button', { name: /Use reset expiring/ })) {
-      expect(use).toBeDisabled();
-    }
+    expect(screen.queryByRole('button', { name: /Use reset expiring/ })).not.toBeInTheDocument();
   });
 
   it('keeps an upstream account unresolved claim apart from the local login', async () => {

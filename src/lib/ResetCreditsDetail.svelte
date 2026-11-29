@@ -46,7 +46,6 @@
     kind: ResetCreditKind | null;
     kindLabel: string | null;
     redeemable: boolean;
-    unusableReason: string;
     number: number;
     severity: 'normal' | 'warning' | 'critical';
     exact: string;
@@ -117,14 +116,11 @@
     index: number,
     claimAccount: string | null = null,
   ): ResetEntry {
-    let unusableReason = 'Not usable right now';
     if (upstreamTarget === null) {
       redeemable = false;
     } else if (upstreamTarget) {
-      if (upstreamTarget.earliestOnly && index > 0) {
-        redeemable = false;
-        unusableReason = 'The earliest reset is used first';
-      }
+      // The connection uses the earliest credit first.
+      if (upstreamTarget.earliestOnly && index > 0) redeemable = false;
     } else {
       redeemable = redeemable && (provider !== 'claude' || claimAccount !== null);
     }
@@ -137,7 +133,6 @@
         kind,
         kindLabel: formatKindLabel(kind),
         redeemable,
-        unusableReason,
         number: index + 1,
         severity: 'normal',
         exact: 'No expiry',
@@ -166,7 +161,6 @@
       kind,
       kindLabel: formatKindLabel(kind),
       redeemable,
-      unusableReason,
       number: index + 1,
       severity,
       exact: imminent ? 'Expiring soon' : exact,
@@ -397,7 +391,7 @@
                   </div>
                 </div>
               {:else}
-                <div class="reset-entry">
+                <div class:reset-entry--usable={entry.redeemable} class="reset-entry">
                   <span class="reset-entry-label">
                     <span>{entry.exact}</span>
                     {#if entry.kindLabel}
@@ -410,19 +404,17 @@
                   </span>
                   <div class="reset-trailing">
                     {#if entry.relative}<small>{entry.relative}</small>{/if}
-                    <button
-                      class="reset-use"
-                      type="button"
-                      data-reset-trigger={index}
-                      aria-label={`Use reset expiring ${entry.exact}`}
-                      title={claimBlocked(entry)
-                        ? 'Previous reset is unresolved'
-                        : entry.redeemable
-                          ? undefined
-                          : entry.unusableReason}
-                      disabled={!entry.redeemable || pendingId !== null || claimBlocked(entry)}
-                      onclick={() => void beginClaim(entry, index)}>Use</button
-                    >
+                    {#if entry.redeemable}
+                      <button
+                        class="reset-use"
+                        type="button"
+                        data-reset-trigger={index}
+                        aria-label={`Use reset expiring ${entry.exact}`}
+                        title={claimBlocked(entry) ? 'Previous reset is unresolved' : undefined}
+                        disabled={pendingId !== null || claimBlocked(entry)}
+                        onclick={() => void beginClaim(entry, index)}>Use</button
+                      >
+                    {/if}
                   </div>
                 </div>
               {/if}
@@ -581,19 +573,19 @@
       transition: opacity 100ms ease;
     }
 
-    .reset-entry:hover .reset-trailing > small,
-    .reset-entry:focus-within .reset-trailing > small {
+    .reset-entry--usable:hover .reset-trailing > small,
+    .reset-entry--usable:focus-within .reset-trailing > small {
       opacity: 0;
     }
 
-    .reset-entry:hover .reset-use,
-    .reset-entry:focus-within .reset-use {
+    .reset-entry--usable:hover .reset-use,
+    .reset-entry--usable:focus-within .reset-use {
       opacity: 1;
       pointer-events: auto;
     }
 
-    .reset-entry:hover .reset-use:disabled,
-    .reset-entry:focus-within .reset-use:disabled,
+    .reset-entry--usable:hover .reset-use:disabled,
+    .reset-entry--usable:focus-within .reset-use:disabled,
     .reset-confirm button:disabled {
       opacity: 0.55;
     }
