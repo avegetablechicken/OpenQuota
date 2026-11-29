@@ -3,11 +3,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{discovery::LanguageServer, AntigravityError};
+use crate::providers::relay::{UpstreamRequest, UpstreamResponse};
 
 const SERVICE: &str = "exa.language_server_pb.LanguageServerService";
 // These environments do not share quota state. The other Cloud Code host can return
 // HTTP 200 with untouched pools for the same login, overwriting real usage with zero.
-const CLOUD_BASES: [&str; 1] = ["https://daily-cloudcode-pa.googleapis.com"];
+pub(crate) const CLOUD_BASES: [&str; 1] = ["https://daily-cloudcode-pa.googleapis.com"];
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_CLIENT_ID: &str =
     "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
@@ -15,6 +16,40 @@ const GOOGLE_CLIENT_ID: &str =
 // client value split so repository secret scanners do not mistake it for a deploy-time secret.
 const GOOGLE_CLIENT_SECRET_PARTS: [&str; 2] = ["GOCSPX-", "K58FWR486LdLJ1mLB8sXC4z6qDAf"];
 const DEFAULT_TOKEN_LIFETIME_SECONDS: f64 = 3_600.0;
+
+/// A Cloud Code request to one of its hosts, sent directly or through a relay.
+pub(crate) fn cloud_request(
+    base: &str,
+    path: &str,
+    token: &str,
+    body: &Value,
+    user_agent: CloudUserAgent,
+) -> UpstreamRequest {
+    UpstreamRequest::post_json(format!("{base}{path}"), body)
+        .bearer(token)
+        .header("Accept", "application/json")
+        .header("User-Agent", user_agent.header())
+}
+
+/// What one host's answer means; `None` asks the next host.
+pub(crate) fn read_cloud(response: &UpstreamResponse) -> Option<CloudOutcome> {
+    let status = response.status;
+    if status == StatusCode::UNAUTHORIZED {
+        return Some(CloudOutcome::Failed(AntigravityError::AuthExpired));
+    }
+    if status == StatusCode::FORBIDDEN {
+        return Some(CloudOutcome::Failed(forbidden_error(&response.json())));
+    }
+    if matches!(status.as_u16(), 404 | 405 | 501) {
+        return Some(CloudOutcome::Unsupported);
+    }
+    if status.is_success() {
+        if let Ok(body) = serde_json::from_str(&response.body) {
+            return Some(CloudOutcome::Ok(body));
+        }
+    }
+    None
+}
 
 pub struct AntigravityClient {
     local: Client,
@@ -201,13 +236,8 @@ impl AntigravityClient {
         };
         let mut certificate_error = None;
         for base in &self.cloud_bases {
-            let response = client
-                .post(format!("{base}{path}"))
-                .bearer_auth(token)
-                .header("Accept", "application/json")
-                .header("User-Agent", user_agent.header())
-                .json(&body)
-                .send();
+            let spec = cloud_request(base, path, token, &body, user_agent);
+            let response = spec.apply(client.post(&spec.url)).send();
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
@@ -218,25 +248,22 @@ impl AntigravityClient {
                     continue;
                 }
             };
+            let status = response.status();
             crate::app_debug!(
                 "http",
                 "antigravity cloud {base}{path} HTTP {}",
-                response.status().as_u16()
+                status.as_u16()
             );
-            if response.status() == StatusCode::UNAUTHORIZED {
-                return CloudOutcome::Failed(AntigravityError::AuthExpired);
-            }
-            if response.status() == StatusCode::FORBIDDEN {
-                let body = response.json::<Value>().unwrap_or(Value::Null);
-                return CloudOutcome::Failed(forbidden_error(&body));
-            }
-            if matches!(response.status().as_u16(), 404 | 405 | 501) {
-                return CloudOutcome::Unsupported;
-            }
-            if response.status().is_success() {
-                if let Ok(body) = response.json() {
-                    return CloudOutcome::Ok(body);
-                }
+            let Ok(text) = response.text() else {
+                continue;
+            };
+            let answer = UpstreamResponse {
+                status,
+                headers: Default::default(),
+                body: text,
+            };
+            if let Some(outcome) = read_cloud(&answer) {
+                return outcome;
             }
         }
         certificate_error

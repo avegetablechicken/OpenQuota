@@ -11,8 +11,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{auth::ClaudeOAuthConfig, ClaudeError};
+use crate::providers::relay::{UpstreamRequest, UpstreamResponse};
 
-type UsageResponse = (StatusCode, Value, Option<u64>, Option<i64>);
+/// A usage answer: its status, JSON body (null when it has none), `Retry-After` seconds and the
+/// server clock's offset from this one.
+pub(crate) type UsageResponse = (StatusCode, Value, Option<u64>, Option<i64>);
 // Isolate logins and OAuth endpoints without retaining raw access tokens.
 type UsageKey = (String, [u8; 32]);
 
@@ -27,8 +30,61 @@ const OAUTH_SCOPES: &str =
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 // Banked resets (`cedar_ember`) require a Claude Code 2.1.280+ CLI User-Agent;
 // 2.1.322 also exposes Fable weekly-refund metadata (`gives_back_weekly`).
-const USAGE_USER_AGENT: &str = "claude-cli/2.1.322 (external, cli)";
-const LEGACY_USER_AGENT: &str = "claude-code/2.1.69";
+pub(crate) const USAGE_USER_AGENT: &str = "claude-cli/2.1.322 (external, cli)";
+pub(crate) const LEGACY_USER_AGENT: &str = "claude-code/2.1.69";
+/// The query of the usage request: banked resets included.
+pub(crate) const USAGE_QUERY: &[(&str, &str)] = &[("cedar_ember", "1")];
+
+/// Claude's usage request as `user_agent`, sent directly or through a relay.
+pub(crate) fn usage_request(
+    url: &str,
+    token: &str,
+    query: &[(&str, &str)],
+    user_agent: &str,
+    cli_app_header: bool,
+) -> Result<UpstreamRequest, ClaudeError> {
+    let mut parsed_url = reqwest::Url::parse(url).map_err(|_| ClaudeError::InvalidOAuthUrl)?;
+    parsed_url.query_pairs_mut().extend_pairs(query);
+    let request = UpstreamRequest::get(parsed_url.as_str())
+        .bearer(token.trim())
+        .header("Accept", "application/json")
+        .header("anthropic-beta", OAUTH_BETA)
+        .header("User-Agent", user_agent);
+    Ok(if cli_app_header {
+        request.header("x-app", "cli")
+    } else {
+        request
+    })
+}
+
+/// Reads a usage answer, with its retry delay and the server clock's offset.
+pub(crate) fn read_usage(response: &UpstreamResponse) -> Result<UsageResponse, ClaudeError> {
+    let now = Utc::now();
+    let clock_offset = response
+        .header("date")
+        .and_then(|value| clock_offset_seconds(value, now));
+    let retry_after = response
+        .header("retry-after")
+        .and_then(|value| parse_retry_after(value, now));
+    let status = response.status;
+    let body = match serde_json::from_str::<Value>(&response.body) {
+        Ok(body) => body,
+        Err(_) => {
+            crate::app_warn!(
+                "http",
+                "claude usage response is not JSON (HTTP {})",
+                status.as_u16()
+            );
+            if status.is_success() {
+                return Err(ClaudeError::InvalidResponse);
+            }
+            // Preserve HTTP failures, including authentication and rate-limit handling,
+            // even when a proxy returns an empty body or an HTML error page.
+            Value::Null
+        }
+    };
+    Ok((status, body, retry_after, clock_offset))
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ClaudeRefreshResponse {
@@ -119,7 +175,7 @@ impl ClaudeClient {
         let primary = self.fetch_usage_once(
             token,
             &config.usage_url,
-            &[("cedar_ember", "1")],
+            USAGE_QUERY,
             USAGE_USER_AGENT,
             true,
         )?;
@@ -174,31 +230,19 @@ impl ClaudeClient {
         cli_app_header: bool,
     ) -> Result<UsageResponse, ClaudeError> {
         let started = std::time::Instant::now();
-        let mut parsed_url = reqwest::Url::parse(url).map_err(|_| ClaudeError::InvalidOAuthUrl)?;
-        parsed_url.query_pairs_mut().extend_pairs(query);
-        let mut request = self
-            .client
-            .current()
-            .map_err(|_| ClaudeError::ConnectionFailed)?
-            .get(parsed_url)
-            .bearer_auth(token.trim())
-            .header("Accept", "application/json")
-            .header("anthropic-beta", OAUTH_BETA)
-            .header("User-Agent", user_agent);
-        if cli_app_header {
-            request = request.header("x-app", "cli");
-        }
+        let spec = usage_request(url, token, query, user_agent, cli_app_header)?;
+        let request = spec.apply(
+            self.client
+                .current()
+                .map_err(|_| ClaudeError::ConnectionFailed)?
+                .get(&spec.url),
+        );
         let response = request.send().map_err(|error| {
             crate::app_warn!("http", "claude usage request failed (transport)");
             crate::http_client::certificate_restart_hint(&error)
                 .map(ClaudeError::CertificateFailed)
                 .unwrap_or(ClaudeError::ConnectionFailed)
         })?;
-        let clock_offset = response
-            .headers()
-            .get(reqwest::header::DATE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| clock_offset_seconds(value, Utc::now()));
         let status = response.status();
         crate::app_debug!(
             "http",
@@ -206,26 +250,24 @@ impl ClaudeClient {
             status.as_u16(),
             started.elapsed().as_millis()
         );
-        let retry_after = response
+        let headers = response
             .headers()
-            .get("retry-after")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| parse_retry_after(value, Utc::now()));
-        let body = response.json().or_else(|_| {
-            crate::app_warn!(
-                "http",
-                "claude usage response is not JSON (HTTP {})",
-                status.as_u16()
-            );
-            if status.is_success() {
-                Err(ClaudeError::InvalidResponse)
-            } else {
-                // Preserve HTTP failures, including authentication and rate-limit handling,
-                // even when a proxy returns an empty body or an HTML error page.
-                Ok(Value::Null)
-            }
-        })?;
-        Ok((status, body, retry_after, clock_offset))
+            .iter()
+            .filter(|(name, _)| matches!(name.as_str(), "date" | "retry-after"))
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+            })
+            .collect();
+        let body = match response.text() {
+            Ok(body) => body,
+            Err(_) if status.is_success() => return Err(ClaudeError::InvalidResponse),
+            Err(_) => String::new(),
+        };
+        read_usage(&UpstreamResponse {
+            status,
+            headers,
+            body,
+        })
     }
 
     pub fn fetch_reset_status(

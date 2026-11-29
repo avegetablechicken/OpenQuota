@@ -5,9 +5,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::GrokError;
+use crate::providers::relay::{UpstreamRequest, UpstreamResponse};
 
-const CREDITS_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
-const SETTINGS_URL: &str = "https://cli-chat-proxy.grok.com/v1/settings";
+pub(crate) const CREDITS_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
+pub(crate) const SETTINGS_URL: &str = "https://cli-chat-proxy.grok.com/v1/settings";
 const REFRESH_URL: &str = "https://auth.x.ai/oauth2/token";
 const TOKEN_AUTH_HEADER: &str = "xai-grok-cli";
 
@@ -15,6 +16,22 @@ const TOKEN_AUTH_HEADER: &str = "xai-grok-cli";
 pub struct GrokResponse {
     pub status: StatusCode,
     pub body: Value,
+}
+
+/// A request to Grok's CLI API as Grok Build signs in, sent directly or through a relay.
+pub(crate) fn authenticated_request(url: &str, access_token: &str) -> UpstreamRequest {
+    UpstreamRequest::get(url)
+        .bearer(access_token.trim())
+        .header("X-XAI-Token-Auth", TOKEN_AUTH_HEADER)
+        .header("Accept", "application/json")
+}
+
+/// Reads an answer of Grok's CLI API; its body is null when it is not JSON.
+pub(crate) fn read_response(response: &UpstreamResponse) -> GrokResponse {
+    GrokResponse {
+        status: response.status,
+        body: response.json(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,14 +99,9 @@ impl GrokClient {
             .current()
             .map_err(|_| GrokError::ConnectionFailed)?;
         let started = std::time::Instant::now();
+        let spec = authenticated_request(url, access_token);
         let response = self
-            .send_request(|| {
-                client
-                    .get(url)
-                    .bearer_auth(access_token.trim())
-                    .header("X-XAI-Token-Auth", TOKEN_AUTH_HEADER)
-                    .header("Accept", "application/json")
-            })
+            .send_request(|| spec.apply(client.get(&spec.url)))
             .map_err(|_| {
                 crate::app_warn!("http", "grok {endpoint} request failed (transport)");
                 GrokError::ConnectionFailed
@@ -101,11 +113,12 @@ impl GrokClient {
             status.as_u16(),
             started.elapsed().as_millis()
         );
-        let text = response.text().map_err(|_| GrokError::InvalidResponse)?;
-        Ok(GrokResponse {
+        let body = response.text().map_err(|_| GrokError::InvalidResponse)?;
+        Ok(read_response(&UpstreamResponse {
             status,
-            body: serde_json::from_str(&text).unwrap_or(Value::Null),
-        })
+            headers: Default::default(),
+            body,
+        }))
     }
 
     pub fn refresh_token(

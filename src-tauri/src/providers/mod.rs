@@ -14,6 +14,7 @@ pub mod minimax;
 pub mod opencode;
 pub mod openrouter;
 mod registry;
+pub mod relay;
 pub mod sub2api;
 #[cfg(test)]
 pub mod test_http;

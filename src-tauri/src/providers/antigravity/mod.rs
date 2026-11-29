@@ -300,97 +300,93 @@ impl AntigravityProvider {
     }
 
     fn fetch_remote(&self, token: &str) -> Result<ProviderSnapshot, AntigravityError> {
-        let summary = match self.client.cloud_code(
-            QUOTA_SUMMARY_PATH,
-            token,
-            json!({}),
-            CloudUserAgent::Antigravity,
-        ) {
-            CloudOutcome::Ok(value) => {
-                Some(parse_quota_summary(&value, Utc::now()).ok_or(AntigravityError::Unavailable)?)
-            }
-            CloudOutcome::Failed(error) => return Err(error),
-            CloudOutcome::Unsupported => None,
-            CloudOutcome::Unavailable => return Err(AntigravityError::Unavailable),
-        };
-        // An account whose Gemini models share no pool in the summary (Google AI Pro, say)
-        // reports their five-hour window per model instead.
-        if let Some(quotas) = summary.as_ref().filter(|quotas| has_gemini_pool(quotas)) {
-            return Ok(snapshot(self.load_remote_plan(token), quotas.clone()));
-        }
+        fetch_remote_with(|path, body, user_agent| {
+            self.client.cloud_code(path, token, body, user_agent)
+        })
+    }
+}
 
-        let models = match self.client.cloud_code(
-            FETCH_MODELS_PATH,
-            token,
-            json!({}),
-            CloudUserAgent::Antigravity,
-        ) {
-            CloudOutcome::Ok(value) => build_legacy_quotas(parse_cloud_models(&value), Utc::now()),
-            CloudOutcome::Failed(error) => return Err(error),
-            CloudOutcome::Unsupported => Vec::new(),
-            CloudOutcome::Unavailable => return Err(AntigravityError::Unavailable),
-        };
-        let quotas = match summary {
-            Some(summary) => merge_model_pools(summary, models),
-            None => models,
-        };
-        if !quotas.is_empty() {
-            return Ok(snapshot(self.load_remote_plan(token), quotas));
+/// Reads the account's quota from Cloud Code through `cloud`, which sends one request (path, body
+/// and agent) as the account: directly, or through a relay.
+pub(crate) fn fetch_remote_with(
+    cloud: impl Fn(&str, Value, CloudUserAgent) -> CloudOutcome,
+) -> Result<ProviderSnapshot, AntigravityError> {
+    let summary = match cloud(QUOTA_SUMMARY_PATH, json!({}), CloudUserAgent::Antigravity) {
+        CloudOutcome::Ok(value) => {
+            Some(parse_quota_summary(&value, Utc::now()).ok_or(AntigravityError::Unavailable)?)
         }
-
-        let (plan, project) = match self.client.cloud_code(
-            LOAD_CODE_ASSIST_PATH,
-            token,
-            json!({}),
-            CloudUserAgent::Antigravity,
-        ) {
-            CloudOutcome::Ok(value) => (
-                remote_plan(&value),
-                value
-                    .get("cloudaicompanionProject")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.trim().is_empty())
-                    .map(str::to_owned),
-            ),
-            CloudOutcome::Failed(error) => return Err(error),
-            CloudOutcome::Unavailable | CloudOutcome::Unsupported => (None, None),
-        };
-
-        let body = project
-            .as_ref()
-            .map(|project| json!({"project": project}))
-            .unwrap_or_else(|| json!({}));
-        let mut quota =
-            self.client
-                .cloud_code(RETRIEVE_QUOTA_PATH, token, body, CloudUserAgent::Agy);
-        if matches!(quota, CloudOutcome::Unavailable) && project.is_some() {
-            quota =
-                self.client
-                    .cloud_code(RETRIEVE_QUOTA_PATH, token, json!({}), CloudUserAgent::Agy);
-        }
-        match quota {
-            CloudOutcome::Ok(value) => {
-                let quotas = build_legacy_quotas(parse_quota_buckets(&value), Utc::now());
-                if !quotas.is_empty() {
-                    return Ok(snapshot(plan, quotas));
-                }
-            }
-            CloudOutcome::Failed(error) => return Err(error),
-            CloudOutcome::Unavailable | CloudOutcome::Unsupported => {}
-        }
-        Err(AntigravityError::Unavailable)
+        CloudOutcome::Failed(error) => return Err(error),
+        CloudOutcome::Unsupported => None,
+        CloudOutcome::Unavailable => return Err(AntigravityError::Unavailable),
+    };
+    // An account whose Gemini models share no pool in the summary (Google AI Pro, say)
+    // reports their five-hour window per model instead.
+    if let Some(quotas) = summary.as_ref().filter(|quotas| has_gemini_pool(quotas)) {
+        return Ok(snapshot(load_remote_plan(&cloud), quotas.clone()));
     }
 
-    fn load_remote_plan(&self, token: &str) -> Option<String> {
-        match self.client.cloud_code(
-            LOAD_CODE_ASSIST_PATH,
-            token,
-            json!({}),
-            CloudUserAgent::Antigravity,
-        ) {
-            CloudOutcome::Ok(value) => remote_plan(&value),
-            _ => None,
+    let models = match cloud(FETCH_MODELS_PATH, json!({}), CloudUserAgent::Antigravity) {
+        CloudOutcome::Ok(value) => build_legacy_quotas(parse_cloud_models(&value), Utc::now()),
+        CloudOutcome::Failed(error) => return Err(error),
+        CloudOutcome::Unsupported => Vec::new(),
+        CloudOutcome::Unavailable => return Err(AntigravityError::Unavailable),
+    };
+    let quotas = match summary {
+        Some(summary) => merge_model_pools(summary, models),
+        None => models,
+    };
+    if !quotas.is_empty() {
+        return Ok(snapshot(load_remote_plan(&cloud), quotas));
+    }
+
+    let (plan, project) = match cloud(
+        LOAD_CODE_ASSIST_PATH,
+        json!({}),
+        CloudUserAgent::Antigravity,
+    ) {
+        CloudOutcome::Ok(value) => (
+            remote_plan(&value),
+            value
+                .get("cloudaicompanionProject")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned),
+        ),
+        CloudOutcome::Failed(error) => return Err(error),
+        CloudOutcome::Unavailable | CloudOutcome::Unsupported => (None, None),
+    };
+
+    let body = project
+        .as_ref()
+        .map(|project| json!({"project": project}))
+        .unwrap_or_else(|| json!({}));
+    let mut quota = cloud(RETRIEVE_QUOTA_PATH, body, CloudUserAgent::Agy);
+    if matches!(quota, CloudOutcome::Unavailable) && project.is_some() {
+        quota = cloud(RETRIEVE_QUOTA_PATH, json!({}), CloudUserAgent::Agy);
+    }
+    match quota {
+        CloudOutcome::Ok(value) => {
+            let quotas = build_legacy_quotas(parse_quota_buckets(&value), Utc::now());
+            if !quotas.is_empty() {
+                return Ok(snapshot(plan, quotas));
+            }
         }
+        CloudOutcome::Failed(error) => return Err(error),
+        CloudOutcome::Unavailable | CloudOutcome::Unsupported => {}
+    }
+    Err(AntigravityError::Unavailable)
+}
+
+fn load_remote_plan(
+    cloud: &impl Fn(&str, Value, CloudUserAgent) -> CloudOutcome,
+) -> Option<String> {
+    match cloud(
+        LOAD_CODE_ASSIST_PATH,
+        json!({}),
+        CloudUserAgent::Antigravity,
+    ) {
+        CloudOutcome::Ok(value) => remote_plan(&value),
+        _ => None,
     }
 }
 

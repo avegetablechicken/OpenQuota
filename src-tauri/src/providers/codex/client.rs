@@ -5,12 +5,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::CodexError;
+use crate::providers::relay::{UpstreamRequest, UpstreamResponse};
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const REFRESH_URL: &str = "https://auth.openai.com/oauth/token";
-const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+pub(crate) const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const PROFILE_URL: &str = "https://chatgpt.com/backend-api/wham/profiles/me";
-const RESET_CREDITS_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+pub(crate) const RESET_CREDITS_URL: &str =
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 const CONSUME_RESET_CREDIT_URL: &str =
     "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
 
@@ -19,6 +21,57 @@ pub struct UsageResponse {
     pub status: StatusCode,
     pub headers: HashMap<String, String>,
     pub body: Value,
+}
+
+/// ChatGPT's usage request, sent directly or through a relay. `no_cache` bypasses intermediate
+/// caches, so a second reading can tell a moving idle-window placeholder from a fixed reset.
+pub(crate) fn usage_request(
+    url: &str,
+    access_token: &str,
+    account_id: Option<&str>,
+    no_cache: bool,
+) -> UpstreamRequest {
+    let mut request = UpstreamRequest::get(url)
+        .bearer(access_token)
+        .header("Accept", "application/json");
+    if no_cache {
+        request = request.header("Cache-Control", "no-cache");
+    }
+    with_account(request, account_id)
+}
+
+/// ChatGPT's request for the account's rate-limit reset credits.
+pub(crate) fn reset_credits_request(
+    url: &str,
+    access_token: &str,
+    account_id: Option<&str>,
+) -> UpstreamRequest {
+    let request = UpstreamRequest::get(url)
+        .bearer(access_token)
+        .header("Accept", "application/json")
+        .header("OpenAI-Beta", "codex-1")
+        .header("originator", "Codex Desktop");
+    with_account(request, account_id)
+}
+
+fn with_account(request: UpstreamRequest, account_id: Option<&str>) -> UpstreamRequest {
+    match account_id.filter(|value| !value.is_empty()) {
+        Some(account_id) => request.header("ChatGPT-Account-Id", account_id),
+        None => request,
+    }
+}
+
+/// Reads a usage or reset-credit answer; a success must carry JSON.
+pub(crate) fn read_response(response: UpstreamResponse) -> Result<UsageResponse, CodexError> {
+    let body = response.json();
+    if response.status.is_success() && body.is_null() {
+        return Err(CodexError::InvalidResponse);
+    }
+    Ok(UsageResponse {
+        status: response.status,
+        headers: response.headers,
+        body,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,19 +154,13 @@ impl CodexClient {
         no_cache: bool,
     ) -> Result<UsageResponse, CodexError> {
         let started = std::time::Instant::now();
-        let mut request = self
-            .client
-            .current()
-            .map_err(|_| CodexError::ConnectionFailed)?
-            .get(&self.usage_url)
-            .bearer_auth(access_token)
-            .header("Accept", "application/json");
-        if no_cache {
-            request = request.header("Cache-Control", "no-cache");
-        }
-        if let Some(account_id) = account_id.filter(|value| !value.is_empty()) {
-            request = request.header("ChatGPT-Account-Id", account_id);
-        }
+        let spec = usage_request(&self.usage_url, access_token, account_id, no_cache);
+        let request = spec.apply(
+            self.client
+                .current()
+                .map_err(|_| CodexError::ConnectionFailed)?
+                .get(&spec.url),
+        );
         let response = request.send().map_err(|_| {
             crate::app_warn!("http", "codex usage request failed (transport)");
             CodexError::ConnectionFailed
@@ -125,17 +172,7 @@ impl CodexClient {
             status.as_u16(),
             started.elapsed().as_millis()
         );
-        let headers = normalized_headers(response.headers());
-        let text = response.text().map_err(|_| CodexError::InvalidResponse)?;
-        let body = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if status.is_success() && body.is_null() {
-            return Err(CodexError::InvalidResponse);
-        }
-        Ok(UsageResponse {
-            status,
-            headers,
-            body,
-        })
+        read_response(received(response)?)
     }
 
     pub fn fetch_profile(
@@ -182,18 +219,13 @@ impl CodexClient {
         account_id: Option<&str>,
     ) -> Result<UsageResponse, CodexError> {
         let started = std::time::Instant::now();
-        let mut request = self
-            .client
-            .current()
-            .map_err(|_| CodexError::ConnectionFailed)?
-            .get(&self.reset_credits_url)
-            .bearer_auth(access_token)
-            .header("Accept", "application/json")
-            .header("OpenAI-Beta", "codex-1")
-            .header("originator", "Codex Desktop");
-        if let Some(account_id) = account_id.filter(|value| !value.is_empty()) {
-            request = request.header("ChatGPT-Account-Id", account_id);
-        }
+        let spec = reset_credits_request(&self.reset_credits_url, access_token, account_id);
+        let request = spec.apply(
+            self.client
+                .current()
+                .map_err(|_| CodexError::ConnectionFailed)?
+                .get(&spec.url),
+        );
         let response = request.send().map_err(|_| {
             crate::app_warn!("http", "codex reset-credit request failed (transport)");
             CodexError::ConnectionFailed
@@ -205,17 +237,7 @@ impl CodexClient {
             status.as_u16(),
             started.elapsed().as_millis()
         );
-        let headers = normalized_headers(response.headers());
-        let text = response.text().map_err(|_| CodexError::InvalidResponse)?;
-        let body = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if status.is_success() && body.is_null() {
-            return Err(CodexError::InvalidResponse);
-        }
-        Ok(UsageResponse {
-            status,
-            headers,
-            body,
-        })
+        read_response(received(response)?)
     }
 
     pub fn consume_reset_credit(
@@ -313,6 +335,17 @@ impl CodexClient {
         crate::app_info!("auth:codex", "token refresh succeeded");
         Ok(refreshed)
     }
+}
+
+fn received(response: reqwest::blocking::Response) -> Result<UpstreamResponse, CodexError> {
+    let status = response.status();
+    let headers = normalized_headers(response.headers());
+    let body = response.text().map_err(|_| CodexError::InvalidResponse)?;
+    Ok(UpstreamResponse {
+        status,
+        headers,
+        body,
+    })
 }
 
 fn normalized_headers(headers: &HeaderMap) -> HashMap<String, String> {

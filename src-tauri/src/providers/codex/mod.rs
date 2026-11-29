@@ -288,7 +288,10 @@ impl CodexProvider {
                 .client
                 .fetch_usage(&auth.access_token, auth.account_id.as_deref())?;
         }
-        let idle_windows = self.confirm_idle_windows(auth, &mut response);
+        let idle_windows = confirm_idle_windows(&mut response, || {
+            self.client
+                .confirm_usage(&auth.access_token, auth.account_id.as_deref())
+        });
         let reset_credits = if response.status.is_success() {
             self.client
                 .fetch_reset_credits(&auth.access_token, auth.account_id.as_deref())
@@ -297,13 +300,7 @@ impl CodexProvider {
             None
         };
         let mut mapped = map_usage(&response, reset_credits.as_ref(), now)?;
-        // A rolling placeholder is not an actual reset. Keep the quota but omit its
-        // timer so an unused window does not look started.
-        for quota in &mut mapped.quotas {
-            if idle_windows.iter().any(|kind| kind.quota_id() == quota.id) {
-                quota.resets_at = None;
-            }
-        }
+        clear_idle_resets(&mut mapped.quotas, &idle_windows);
         let account_usage = self.fetch_account_usage(auth, now, account_identity, &mut warnings);
         Self::ensure_candidate_source_current(auth, account_identity)?;
         Ok(ProviderSnapshot {
@@ -323,48 +320,6 @@ impl CodexProvider {
             warnings,
             refreshed_at: now,
         })
-    }
-
-    /// Confirms possibly idle five-hour windows with a second reading on the same
-    /// endpoint, returning the windows whose reset is only a moving placeholder. A failed
-    /// confirmation keeps the first successful reading.
-    fn confirm_idle_windows(
-        &self,
-        auth: &CodexAuthState,
-        response: &mut UsageResponse,
-    ) -> Vec<StartOnUseWindow> {
-        let first_received_at = Utc::now();
-        let candidates = idle_session_candidates(response, first_received_at);
-        if candidates.is_empty() {
-            return Vec::new();
-        }
-        // reset_at has whole-second precision. Cross a second boundary so the
-        // confirmation can distinguish a moving placeholder from a fixed deadline.
-        std::thread::sleep(IDLE_SESSION_CONFIRMATION_DELAY);
-        let Ok(latest) = self
-            .client
-            .confirm_usage(&auth.access_token, auth.account_id.as_deref())
-        else {
-            return Vec::new();
-        };
-        let latest_received_at = Utc::now();
-        if !latest.status.is_success() || !latest.body.is_object() {
-            return Vec::new();
-        }
-        let idle = candidates
-            .into_iter()
-            .filter(|kind| {
-                moving_idle_session(
-                    *kind,
-                    response,
-                    first_received_at,
-                    &latest,
-                    latest_received_at,
-                )
-            })
-            .collect();
-        *response = latest;
-        idle
     }
 
     fn fetch_account_usage(
@@ -439,6 +394,57 @@ impl CodexProvider {
         }
         self.remember_unsaved_renewal(auth);
         Ok(())
+    }
+}
+
+/// Confirms possibly idle five-hour windows with a second reading on the same endpoint
+/// (`confirm`), returning the windows whose reset is only a moving placeholder. A failed
+/// confirmation keeps the first successful reading.
+pub(crate) fn confirm_idle_windows(
+    response: &mut UsageResponse,
+    confirm: impl FnOnce() -> Result<UsageResponse, CodexError>,
+) -> Vec<StartOnUseWindow> {
+    let first_received_at = Utc::now();
+    let candidates = idle_session_candidates(response, first_received_at);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    // reset_at has whole-second precision. Cross a second boundary so the
+    // confirmation can distinguish a moving placeholder from a fixed deadline.
+    std::thread::sleep(IDLE_SESSION_CONFIRMATION_DELAY);
+    let Ok(latest) = confirm() else {
+        return Vec::new();
+    };
+    let latest_received_at = Utc::now();
+    if !latest.status.is_success() || !latest.body.is_object() {
+        return Vec::new();
+    }
+    let idle = candidates
+        .into_iter()
+        .filter(|kind| {
+            moving_idle_session(
+                *kind,
+                response,
+                first_received_at,
+                &latest,
+                latest_received_at,
+            )
+        })
+        .collect();
+    *response = latest;
+    idle
+}
+
+/// A rolling placeholder is not an actual reset. Keep the quota but omit its timer so an unused
+/// window does not look started.
+pub(crate) fn clear_idle_resets(
+    quotas: &mut [crate::models::QuotaWindow],
+    idle_windows: &[StartOnUseWindow],
+) {
+    for quota in quotas {
+        if idle_windows.iter().any(|kind| kind.quota_id() == quota.id) {
+            quota.resets_at = None;
+        }
     }
 }
 
