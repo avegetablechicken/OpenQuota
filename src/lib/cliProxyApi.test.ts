@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   addableCliProxyApiServer,
   cliProxyApiAccountName,
+  cliProxyApiCardName,
   cliProxyApiLeadId,
   cliProxyApiProviderId,
+  cliProxyApiServerName,
   cliProxyApiServerScreen,
   cliProxyApiServerSubtitle,
   cliProxyApiServers,
@@ -13,6 +15,8 @@ import {
   parseCliProxyApiServerScreen,
 } from './cliProxyApi';
 import { cliProxyApiEditorChecks, cliProxyApiServerRoot } from './cliProxyApiDraft';
+import { providerCatalog } from '../test/appFixtures';
+import { ProviderCatalogIndex } from './metrics';
 import type { ProviderLayout, ProviderSnapshot } from './types';
 
 function layout(id: string, enabled = false, detected = false): ProviderLayout {
@@ -66,6 +70,20 @@ describe('CLIProxyAPI cards', () => {
     }
     expect(cliProxyApiLeadId('cliproxyapi@grok-2')).toBe('cliproxyapi@codex-2');
     expect(cliProxyApiLeadId('sub2api@2')).toBe('sub2api@2');
+  });
+
+  it('names a server once, under its first card, and its upstream cards after it', () => {
+    const names = { 'cliproxyapi@codex-2': ' Office ', 'cliproxyapi@claude': 'Ignored' };
+    expect(cliProxyApiServerName(1, names)).toBe('CLIProxyAPI');
+    expect(cliProxyApiServerName(2, names)).toBe('Office');
+    expect(cliProxyApiCardName('cliproxyapi@claude', names)).toBe('CLIProxyAPI · Claude');
+    expect(cliProxyApiCardName('cliproxyapi@grok-2', names)).toBe('Office · Grok');
+    expect(cliProxyApiCardName('codex', names)).toBeNull();
+    const catalog = new ProviderCatalogIndex(providerCatalog);
+    expect(catalog.resolvedDisplayName('cliproxyapi@codex-2', names)).toBe('Office · Codex');
+    expect(catalog.configurationDisplayName('cliproxyapi@claude', names)).toBe(
+      'CLIProxyAPI · Claude',
+    );
   });
 
   it('strips the server and upstream from account names, keeping Sub2API rules', () => {

@@ -42,8 +42,22 @@ export function cliProxyApiLeadId(providerId: string) {
   return card ? cliProxyApiProviderId(card.server, 'codex') : providerId;
 }
 
-export function cliProxyApiServerName(server: number) {
+/** A server's name: the one given to it, saved under its lead card, or `CLIProxyAPI 2`. */
+export function cliProxyApiServerName(server: number, providerNames?: Record<string, string>) {
+  const custom = providerNames?.[cliProxyApiProviderId(server, 'codex')]?.trim();
+  if (custom) return custom;
   return server <= 1 ? 'CLIProxyAPI' : `CLIProxyAPI ${server}`;
+}
+
+/** An upstream card's name: its server's, then its upstream: `Home · Codex`. */
+export function cliProxyApiCardName(
+  providerId: string,
+  providerNames?: Record<string, string>,
+): string | null {
+  const card = parseCliProxyApiId(providerId);
+  if (!card) return null;
+  const server = cliProxyApiServerName(card.server, providerNames);
+  return `${server} · ${cliProxyApiUpstreamLabel(card.upstream)}`;
 }
 
 export function cliProxyApiUpstreamLabel(upstream: Sub2ApiUpstream) {

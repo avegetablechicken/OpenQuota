@@ -22,7 +22,18 @@
   import type { ProviderCatalogIndex } from './metrics';
   import { canRenameProvider } from './providerNames';
   import { canAddStar, canToggleStar } from './metricPolicy';
-  import { connectionAccountName, isCliProxyApiProvider } from './cliProxyApi';
+  import {
+    cliProxyApiLeadId,
+    cliProxyApiProviderId,
+    cliProxyApiServerName,
+    cliProxyApiServerScreen,
+    cliProxyApiUpstreamLabel,
+    cliProxyApiUpstreams,
+    connectionAccountName,
+    isCliProxyApiProvider,
+    parseCliProxyApiId,
+  } from './cliProxyApi';
+  import { moveProviderBlock } from './providerOrder';
   import { isSub2ApiSubscription, showSub2ApiMetric } from './sub2ApiUpstreams';
   import { popupMenu, type NativeMenuEntry } from './nativeMenu';
   import {
@@ -59,6 +70,8 @@
     onReorderEnd: (moved: boolean, cancelled?: boolean) => void;
     onCustomize: () => void;
     onOpenProviderCustomize: (providerId: string) => void;
+    /** Opens a CLIProxyAPI server's screen. */
+    onOpenServerCustomize?: (server: number) => void;
     onRenameProvider: (providerId: string) => void;
     onShare: (
       providerId: string,
@@ -91,6 +104,7 @@
     onReorderEnd,
     onCustomize,
     onOpenProviderCustomize,
+    onOpenServerCustomize = () => {},
     onRenameProvider,
     onShare,
     onShareTotal,
@@ -274,7 +288,7 @@
         (provider.detected || !isCliProxyApiProvider(provider.id)),
     ),
   );
-  const dashboardSlots = $derived(
+  const providerParts = $derived(
     enabledProviders.flatMap((provider) => {
       const state = viewState.providers[provider.id];
       const snapshot = state?.snapshot ?? emptyProviderSnapshot(provider.id);
@@ -376,6 +390,65 @@
       ];
     }),
   );
+  type ProviderPart = (typeof providerParts)[number];
+  /** One card per provider, except a CLIProxyAPI server: its upstreams share one card. */
+  const dashboardSlots = $derived.by(() => {
+    const groups: Array<{ key: string; server: number | null; parts: ProviderPart[] }> = [];
+    for (const part of providerParts) {
+      const card = parseCliProxyApiId(part.provider.id);
+      if (!card) {
+        groups.push({ key: part.provider.id, server: null, parts: [part] });
+        continue;
+      }
+      const key = cliProxyApiServerScreen(card.server);
+      const group = groups.find((item) => item.key === key);
+      if (group) group.parts.push(part);
+      else groups.push({ key, server: card.server, parts: [part] });
+    }
+    return groups.map(({ key, server, parts }) => {
+      const [first] = parts;
+      if (server === null) {
+        return {
+          ...first,
+          key,
+          server,
+          ids: [first.provider.id],
+          parts: [{ ...first, upstream: undefined }],
+          refreshing: Boolean(first.state?.refreshing),
+          stale: first.state?.stale ? first.state.snapshot : null,
+        };
+      }
+      // Each upstream shows only its accounts, in upstream order; one with
+      // no list yet has nothing to show beside its error.
+      const upstreamParts = cliProxyApiUpstreams.flatMap((upstream) =>
+        parts
+          .filter((part) => part.provider.id === cliProxyApiProviderId(server, upstream))
+          .map((part) => ({
+            ...part,
+            upstream,
+            error: part.error && `${cliProxyApiUpstreamLabel(upstream)}: ${part.error}`,
+            rows: part.rows.filter((row) => row.accountId !== undefined),
+          })),
+      );
+      const errors = upstreamParts.flatMap((part) => (part.error ? [part.error] : []));
+      const staleState = upstreamParts.find((part) => part.state?.stale && part.state.snapshot);
+      return {
+        key,
+        server,
+        ids: cliProxyApiUpstreams.map((upstream) => cliProxyApiProviderId(server, upstream)),
+        provider: first.provider,
+        state: first.state,
+        error: errors.length > 0 ? errors.join('\n') : null,
+        warnings: [...new Set(upstreamParts.flatMap((part) => part.warnings))],
+        displayName: cliProxyApiServerName(server, settings.providerNames),
+        rows: upstreamParts.flatMap((part) => part.rows),
+        parts: upstreamParts,
+        visible: upstreamParts.some((part) => part.rows.length > 0 || part.error),
+        refreshing: upstreamParts.some((part) => part.state?.refreshing),
+        stale: staleState?.state?.snapshot ?? null,
+      };
+    });
+  });
   const providerUsage = $derived(
     enabledProviders
       .filter((provider) => providerSupportsSpend(provider.id))
@@ -419,16 +492,11 @@
     }
   }
   onDestroy(() => window.clearTimeout(demandMorphTimer));
-  function reorderProvider(draggedId: string, targetId: string) {
-    if (draggedId === targetId) return;
-    const enabled = settings.providers.filter((provider) => provider.enabled);
-    const from = enabled.findIndex((provider) => provider.id === draggedId);
-    const to = enabled.findIndex((provider) => provider.id === targetId);
-    if (from < 0 || to < 0) return;
-    const [moved] = enabled.splice(from, 1);
-    enabled.splice(to, 0, moved);
-    const providers = [...enabled, ...settings.providers.filter((provider) => !provider.enabled)];
-    onCustomizationChange({ ...settings, providers });
+  function reorderProvider(draggedKey: string, targetKey: string) {
+    if (draggedKey === targetKey) return;
+    const ids = (key: string) => dashboardSlots.find((slot) => slot.key === key)?.ids ?? [key];
+    const providers = moveProviderBlock(settings.providers, ids(draggedKey), ids(targetKey));
+    if (providers) onCustomizationChange({ ...settings, providers });
   }
   function reorderMetric(
     draggedMetricId: string,
@@ -506,8 +574,10 @@
       'separator',
       { text: `Refresh ${name}`, action: () => void onRefresh(providerId) },
     ];
-    if (canRenameProvider(providerId, renamableProviderIds)) {
-      entries.push({ text: 'Rename…', action: () => onRenameProvider(providerId) });
+    // A CLIProxyAPI card's name is its server's.
+    const renamed = isCliProxyApiProvider(providerId) ? cliProxyApiLeadId(providerId) : providerId;
+    if (canRenameProvider(renamed, renamableProviderIds)) {
+      entries.push({ text: 'Rename…', action: () => onRenameProvider(renamed) });
     }
     entries.push(
       { text: 'Customize…', action: () => onOpenProviderCustomize(providerId) },
@@ -518,6 +588,35 @@
           onShare(providerId, usageViewMode, accountId, Object.fromEntries(accountExpansion)),
       },
     );
+    void popupMenu(entries, { x: event.clientX, y: event.clientY }).catch(() => undefined);
+  }
+  /** A CLIProxyAPI server's card speaks for every upstream it shows. */
+  function openServerMenu(event: MouseEvent, server: number, ids: string[]) {
+    event.preventDefault();
+    const shown = ids.filter((id) => enabledProviders.some((provider) => provider.id === id));
+    const name = cliProxyApiServerName(server, settings.providerNames);
+    const entries: NativeMenuEntry[] = [
+      {
+        text: `Hide ${name}`,
+        action: () =>
+          onCustomizationChange({
+            ...settings,
+            providers: settings.providers.map((provider) =>
+              ids.includes(provider.id) ? { ...provider, enabled: false } : provider,
+            ),
+          }),
+      },
+      'separator',
+      {
+        text: `Refresh ${name}`,
+        action: () => void Promise.all(shown.map((id) => onRefresh(id))),
+      },
+    ];
+    const lead = cliProxyApiProviderId(server, 'codex');
+    if (canRenameProvider(lead, renamableProviderIds)) {
+      entries.push({ text: 'Rename…', action: () => onRenameProvider(lead) });
+    }
+    entries.push({ text: 'Customize…', action: () => onOpenServerCustomize(server) });
     void popupMenu(entries, { x: event.clientX, y: event.clientY }).catch(() => undefined);
   }
   function openMetricMenu(event: MouseEvent, providerId: string, metricId: string) {
@@ -697,8 +796,7 @@
   />
 {/if}
 
-{#each dashboardSlots as { provider, state, error, warnings, displayName, rows, visible } (provider.id)}
-  {@const tokensOnly = isSub2ApiSubscription(state?.snapshot)}
+{#each dashboardSlots as { key: slotKey, server, ids, parts, error, warnings, displayName, rows, visible, refreshing, stale } (slotKey)}
   <div
     class="provider-reorder-shell"
     class:provider-reorder-shell--visible={visible}
@@ -709,23 +807,26 @@
       <div class="provider-morph-slot" transition:verticalSlide={springMotion(reducedMotion)}>
         <section
           class="provider-section"
-          data-provider-id={provider.id}
+          data-provider-id={server === null ? parts[0].provider.id : slotKey}
           data-reorder-group="dashboard-providers"
-          data-reorder-id={provider.id}
+          data-reorder-id={slotKey}
           role="group"
           tabindex="-1"
           aria-label={`${displayName} provider`}
           use:pointerReorder={{
-            id: provider.id,
+            id: slotKey,
             group: 'dashboard-providers',
             label: displayName,
             gripOnly: true,
             touchGripOnly: true,
-            onReorder: (targetId) => reorderProvider(provider.id, targetId),
+            onReorder: (targetId) => reorderProvider(slotKey, targetId),
             onStart: onReorderStart,
             onEnd: onReorderEnd,
           }}
-          oncontextmenu={(event) => openProviderMenu(event, provider.id)}
+          oncontextmenu={(event) =>
+            server === null
+              ? openProviderMenu(event, parts[0].provider.id)
+              : openServerMenu(event, server, ids)}
         >
           <header
             class="provider-header"
@@ -745,19 +846,17 @@
               ><Icon name="grip-dots" size={13} /></span
             >
             <h1 title={displayName}>{displayName}</h1>
-            {#if rows.length === 1 && rows[0]?.snapshot.plan}<span class="plan"
+            {#if server === null && rows.length === 1 && rows[0]?.snapshot.plan}<span class="plan"
                 >{rows[0].snapshot.plan}</span
               >{/if}
-            {#if state?.snapshot && state.stale}<span
-                class="status-badge"
-                data-tooltip={stalenessTooltip(state.snapshot)}
-                >Outdated<span class="sr-only">. {stalenessTooltip(state.snapshot)}</span></span
+            {#if stale}<span class="status-badge" data-tooltip={stalenessTooltip(stale)}
+                >Outdated<span class="sr-only">. {stalenessTooltip(stale)}</span></span
               >{/if}
             <span
               class="provider-status-slot"
-              class:active={Boolean(state?.refreshing || error || warnings.length > 0)}
+              class:active={Boolean(refreshing || error || warnings.length > 0)}
             >
-              {#if state?.refreshing}
+              {#if refreshing}
                 <span class="provider-refreshing" aria-label="Refreshing"
                   ><Icon name="refresh" size={12} strokeWidth={2} /></span
                 >
@@ -777,253 +876,283 @@
                 >
               {/if}
             </span>
-            <span class="provider-mark"><ProviderIcon providerId={provider.id} size={17} /></span>
+            <span class="provider-mark"
+              >{#if server === null}<ProviderIcon
+                  providerId={parts[0].provider.id}
+                  size={17}
+                />{:else}<ProviderIcon
+                  providerId={ids[0]}
+                  upstreamProvider={null}
+                  size={17}
+                />{/if}</span
+            >
           </header>
           <section
             class="provider-card"
             aria-label={`${displayName} usage`}
-            aria-busy={state?.refreshing ? 'true' : undefined}
+            aria-busy={refreshing ? 'true' : undefined}
           >
-            {#if error}
-              <div class="provider-error-row">
-                <span class="provider-error-row__icon" aria-hidden="true"
-                  ><Icon name="warning" size={12} strokeWidth={2} /></span
-                >
-                <span class="provider-error-row__message" role="alert">{error}</span>
-                <span class="provider-error-row__actions">
-                  {#if (catalog.supportsApiKeyConfiguration(provider.id) || catalog.supportsConnectionConfiguration(provider.id)) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
+            {#each parts as { provider, state, error, displayName, rows, upstream } (provider.id)}
+              {@const tokensOnly = isSub2ApiSubscription(state?.snapshot)}
+              {#if error}
+                <div class="provider-error-row">
+                  <span class="provider-error-row__icon" aria-hidden="true"
+                    ><Icon name="warning" size={12} strokeWidth={2} /></span
+                  >
+                  <span class="provider-error-row__message" role="alert">{error}</span>
+                  <span class="provider-error-row__actions">
+                    {#if (catalog.supportsApiKeyConfiguration(provider.id) || catalog.supportsConnectionConfiguration(provider.id)) && (state.errorKind === 'authentication' || state.errorKind === 'permission' || state.errorKind === 'credentialStorage')}
+                      <button
+                        type="button"
+                        aria-label={`Configure ${displayName}`}
+                        onclick={() =>
+                          server === null
+                            ? onOpenProviderCustomize(provider.id)
+                            : onOpenServerCustomize(server)}>Configure</button
+                      >
+                    {/if}
                     <button
                       type="button"
-                      aria-label={`Configure ${displayName}`}
-                      onclick={() => onOpenProviderCustomize(provider.id)}>Configure</button
+                      aria-label={`${state.refreshing ? 'Retrying' : 'Retry'} ${displayName}`}
+                      aria-disabled={state.refreshing}
+                      onclick={(event) => void retryProvider(event, provider.id, state.refreshing)}
+                      >{state.refreshing ? 'Retrying…' : 'Retry'}</button
                     >
-                  {/if}
-                  <button
-                    type="button"
-                    aria-label={`${state.refreshing ? 'Retrying' : 'Retry'} ${displayName}`}
-                    aria-disabled={state.refreshing}
-                    onclick={(event) => void retryProvider(event, provider.id, state.refreshing)}
-                    >{state.refreshing ? 'Retrying…' : 'Retry'}</button
-                  >
-                </span>
-              </div>
-            {/if}
-            {#each rows as { snapshot, accountId, upstreamAccountName, alwaysRows, demandRows, hasDemandSection, links, key, expanded } (key)}
-              {@const compact = Boolean(accountId) && rows.length > 1}
-              <section
-                class:upstream-account={Boolean(accountId)}
-                class:upstream-account--compact={compact}
-                data-account-id={accountId}
-                aria-label={upstreamAccountName ?? `${displayName} metrics`}
-                transition:slide={springMotion(reducedMotion)}
-                oncontextmenu={(event) => {
-                  event.stopPropagation();
-                  openProviderMenu(event, provider.id, accountId);
-                }}
-              >
-                {#if compact}
-                  <div class="upstream-account-header">
-                    <h2 class="upstream-account-name" title={upstreamAccountName}>
-                      {upstreamAccountName}
-                    </h2>
-                    {#if snapshot.plan}<span class="plan">{snapshot.plan}</span>{/if}
-                    {#if hasDemandSection}
-                      <button
-                        class="upstream-account-toggle"
-                        type="button"
-                        aria-expanded={expanded}
-                        aria-label={expanded ? 'Show less' : 'Show more'}
-                        onclick={() => toggleDemandMetrics(provider, key, accountId)}
-                      >
-                        <Icon
-                          name={expanded ? 'chevron-up' : 'chevron-down'}
-                          size={10}
-                          strokeWidth={2.2}
-                        />
-                      </button>
-                    {/if}
-                  </div>
-                {/if}
-                {#each snapshot.notices as notice (notice.id)}
-                  <ProviderNoticeRow {notice} />
-                {/each}
-                {#each alwaysRows as row (row.key)}
-                  <div
-                    class="metric-render-block"
-                    class:metric-render-block--content-morph={demandMorphing}
-                    animate:flip={reorderFlip(reducedMotion || demandMorphing)}
-                  >
-                    {#if row.visible}
-                      <div class="metric-morph-slot" transition:slide={springMotion(reducedMotion)}>
-                        {#if row.scopeHeading}
-                          <div
-                            class="usage-scope-heading"
-                            role="heading"
-                            aria-level="3"
-                            transition:slide={springMotion(reducedMotion)}
-                          >
-                            <span>{PROVIDER_USAGE_SCOPE_LABELS[row.scopeHeading]}</span>
-                          </div>
-                        {/if}
-                        <div
-                          class="metric-context-target"
-                          class:metric-context-target--content-morph={demandMorphing}
-                          data-reorder-group={row.reorderable
-                            ? `dashboard-metrics:${key}`
-                            : undefined}
-                          data-reorder-id={row.reorderable ? row.metric.id : undefined}
-                          role="group"
-                          aria-label={`${metricRowLabel(row)} options`}
-                          use:pointerReorder={{
-                            id: row.metric.id,
-                            group: `dashboard-metrics:${key}`,
-                            label: metricRowLabel(row),
-                            disabled: !row.reorderable,
-                            touchGripOnly: true,
-                            onReorder: (targetId) =>
-                              reorderMetricToTarget(row.metric.id, provider.id, targetId),
-                            onStart: onReorderStart,
-                            onEnd: onReorderEnd,
-                          }}
-                          oncontextmenu={(event) =>
-                            openMetricMenu(event, provider.id, row.metric.id)}
+                  </span>
+                </div>
+              {/if}
+              {#each rows as { snapshot, accountId, upstreamAccountName, alwaysRows, demandRows, hasDemandSection, links, key, expanded } (key)}
+                {@const compact = Boolean(accountId) && (upstream !== undefined || rows.length > 1)}
+                <section
+                  class:upstream-account={Boolean(accountId)}
+                  class:upstream-account--compact={compact}
+                  data-account-id={accountId}
+                  data-account-provider={accountId ? provider.id : undefined}
+                  aria-label={upstreamAccountName ?? `${displayName} metrics`}
+                  transition:slide={springMotion(reducedMotion)}
+                  oncontextmenu={(event) => {
+                    event.stopPropagation();
+                    openProviderMenu(event, provider.id, accountId);
+                  }}
+                >
+                  {#if compact}
+                    <div class="upstream-account-header">
+                      {#if upstream}<span
+                          class="upstream-account-mark"
+                          data-tooltip={cliProxyApiUpstreamLabel(upstream)}
+                          ><ProviderIcon providerId={upstream} size={13} /><span class="sr-only"
+                            >{cliProxyApiUpstreamLabel(upstream)}</span
+                          ></span
+                        >{/if}
+                      <h2 class="upstream-account-name" title={upstreamAccountName}>
+                        {upstreamAccountName}
+                      </h2>
+                      {#if snapshot.plan}<span class="plan">{snapshot.plan}</span>{/if}
+                      {#if hasDemandSection}
+                        <button
+                          class="upstream-account-toggle"
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-label={expanded ? 'Show less' : 'Show more'}
+                          onclick={() => toggleDemandMetrics(provider, key, accountId)}
                         >
-                          {#if row.reorderable}
-                            <button
-                              class="metric-reorder-handle"
-                              data-reorder-handle
-                              data-reorder-touch-handle
-                              type="button"
-                              aria-label={`Move ${metricDefinition(row.metric.id)?.label ?? row.metric.id}`}
-                              aria-describedby="reorder-instructions"
-                              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                              ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
+                          <Icon
+                            name={expanded ? 'chevron-up' : 'chevron-down'}
+                            size={10}
+                            strokeWidth={2.2}
+                          />
+                        </button>
+                      {/if}
+                    </div>
+                  {/if}
+                  {#each snapshot.notices as notice (notice.id)}
+                    <ProviderNoticeRow {notice} />
+                  {/each}
+                  {#each alwaysRows as row (row.key)}
+                    <div
+                      class="metric-render-block"
+                      class:metric-render-block--content-morph={demandMorphing}
+                      animate:flip={reorderFlip(reducedMotion || demandMorphing)}
+                    >
+                      {#if row.visible}
+                        <div
+                          class="metric-morph-slot"
+                          transition:slide={springMotion(reducedMotion)}
+                        >
+                          {#if row.scopeHeading}
+                            <div
+                              class="usage-scope-heading"
+                              role="heading"
+                              aria-level="3"
+                              transition:slide={springMotion(reducedMotion)}
                             >
+                              <span>{PROVIDER_USAGE_SCOPE_LABELS[row.scopeHeading]}</span>
+                            </div>
                           {/if}
-                          <MetricRenderer
-                            layout={row.metric}
-                            {snapshot}
-                            {settings}
-                            {now}
-                            {catalog}
-                            viewMode={usageViewMode}
-                            usageScope={row.usageScope}
-                            {tokensOnly}
-                            {reducedMotion}
-                            {compact}
-                            {onSettingsChange}
-                          />
-                        </div>
-                      </div>
-                    {/if}
-                  </div>
-                {/each}
-                {#if hasDemandSection}
-                  <div class="demand-section-slot" transition:slide={springMotion(reducedMotion)}>
-                    {#if !compact}
-                      <button
-                        class="demand-divider"
-                        data-reorder-group={`dashboard-metrics:${key}`}
-                        data-reorder-id="section:onDemand"
-                        type="button"
-                        aria-expanded={expanded}
-                        aria-label={expanded ? 'Show less' : 'Show more'}
-                        onclick={() => toggleDemandMetrics(provider, key, accountId)}
-                      >
-                        <Icon
-                          name={expanded ? 'chevron-up' : 'chevron-down'}
-                          size={10}
-                          strokeWidth={2.2}
-                        />
-                      </button>
-                    {/if}
-                    {#if expanded}
-                      <div class="demand-metrics" transition:slide={springMotion(reducedMotion)}>
-                        {#each demandRows as row (row.key)}
                           <div
-                            class="metric-render-block"
-                            class:metric-render-block--content-morph={demandMorphing}
-                            animate:flip={reorderFlip(reducedMotion || demandMorphing)}
+                            class="metric-context-target"
+                            class:metric-context-target--content-morph={demandMorphing}
+                            data-reorder-group={row.reorderable
+                              ? `dashboard-metrics:${key}`
+                              : undefined}
+                            data-reorder-id={row.reorderable ? row.metric.id : undefined}
+                            role="group"
+                            aria-label={`${metricRowLabel(row)} options`}
+                            use:pointerReorder={{
+                              id: row.metric.id,
+                              group: `dashboard-metrics:${key}`,
+                              label: metricRowLabel(row),
+                              disabled: !row.reorderable,
+                              touchGripOnly: true,
+                              onReorder: (targetId) =>
+                                reorderMetricToTarget(row.metric.id, provider.id, targetId),
+                              onStart: onReorderStart,
+                              onEnd: onReorderEnd,
+                            }}
+                            oncontextmenu={(event) =>
+                              openMetricMenu(event, provider.id, row.metric.id)}
                           >
-                            {#if row.visible}
-                              <div
-                                class="metric-morph-slot"
-                                transition:slide={springMotion(reducedMotion)}
+                            {#if row.reorderable}
+                              <button
+                                class="metric-reorder-handle"
+                                data-reorder-handle
+                                data-reorder-touch-handle
+                                type="button"
+                                aria-label={`Move ${metricDefinition(row.metric.id)?.label ?? row.metric.id}`}
+                                aria-describedby="reorder-instructions"
+                                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                                ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
                               >
-                                {#if row.scopeHeading}
-                                  <div
-                                    class="usage-scope-heading"
-                                    role="heading"
-                                    aria-level="3"
-                                    transition:slide={springMotion(reducedMotion)}
-                                  >
-                                    <span>{PROVIDER_USAGE_SCOPE_LABELS[row.scopeHeading]}</span>
-                                  </div>
-                                {/if}
-                                <div
-                                  class="metric-context-target"
-                                  class:metric-context-target--content-morph={demandMorphing}
-                                  data-reorder-group={row.reorderable
-                                    ? `dashboard-metrics:${key}`
-                                    : undefined}
-                                  data-reorder-id={row.reorderable ? row.metric.id : undefined}
-                                  role="group"
-                                  aria-label={`${metricRowLabel(row)} options`}
-                                  use:pointerReorder={{
-                                    id: row.metric.id,
-                                    group: `dashboard-metrics:${key}`,
-                                    label: metricRowLabel(row),
-                                    disabled: !row.reorderable,
-                                    touchGripOnly: true,
-                                    onReorder: (targetId) =>
-                                      reorderMetricToTarget(row.metric.id, provider.id, targetId),
-                                    onStart: onReorderStart,
-                                    onEnd: onReorderEnd,
-                                  }}
-                                  oncontextmenu={(event) =>
-                                    openMetricMenu(event, provider.id, row.metric.id)}
-                                >
-                                  {#if row.reorderable}
-                                    <button
-                                      class="metric-reorder-handle"
-                                      data-reorder-handle
-                                      data-reorder-touch-handle
-                                      type="button"
-                                      aria-label={`Move ${metricDefinition(row.metric.id)?.label ?? row.metric.id}`}
-                                      aria-describedby="reorder-instructions"
-                                      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                                      ><Icon name="grip-lines" size={13} strokeWidth={2} /></button
-                                    >
-                                  {/if}
-                                  <MetricRenderer
-                                    layout={row.metric}
-                                    {snapshot}
-                                    {settings}
-                                    {now}
-                                    {catalog}
-                                    viewMode={usageViewMode}
-                                    usageScope={row.usageScope}
-                                    {tokensOnly}
-                                    {reducedMotion}
-                                    {compact}
-                                    {onSettingsChange}
-                                  />
-                                </div>
-                              </div>
                             {/if}
+                            <MetricRenderer
+                              layout={row.metric}
+                              {snapshot}
+                              {settings}
+                              {now}
+                              {catalog}
+                              viewMode={usageViewMode}
+                              usageScope={row.usageScope}
+                              {tokensOnly}
+                              {reducedMotion}
+                              {compact}
+                              {onSettingsChange}
+                            />
                           </div>
-                        {/each}
-                        {#if links.length > 0}
-                          <ProviderLinks
-                            {links}
-                            onOpen={(linkIndex) => onOpenProviderLink(provider.id, linkIndex)}
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                  {#if hasDemandSection}
+                    <div class="demand-section-slot" transition:slide={springMotion(reducedMotion)}>
+                      {#if !compact}
+                        <button
+                          class="demand-divider"
+                          data-reorder-group={`dashboard-metrics:${key}`}
+                          data-reorder-id="section:onDemand"
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-label={expanded ? 'Show less' : 'Show more'}
+                          onclick={() => toggleDemandMetrics(provider, key, accountId)}
+                        >
+                          <Icon
+                            name={expanded ? 'chevron-up' : 'chevron-down'}
+                            size={10}
+                            strokeWidth={2.2}
                           />
-                        {/if}
-                      </div>
-                    {/if}
-                  </div>
-                {/if}
-              </section>
+                        </button>
+                      {/if}
+                      {#if expanded}
+                        <div class="demand-metrics" transition:slide={springMotion(reducedMotion)}>
+                          {#each demandRows as row (row.key)}
+                            <div
+                              class="metric-render-block"
+                              class:metric-render-block--content-morph={demandMorphing}
+                              animate:flip={reorderFlip(reducedMotion || demandMorphing)}
+                            >
+                              {#if row.visible}
+                                <div
+                                  class="metric-morph-slot"
+                                  transition:slide={springMotion(reducedMotion)}
+                                >
+                                  {#if row.scopeHeading}
+                                    <div
+                                      class="usage-scope-heading"
+                                      role="heading"
+                                      aria-level="3"
+                                      transition:slide={springMotion(reducedMotion)}
+                                    >
+                                      <span>{PROVIDER_USAGE_SCOPE_LABELS[row.scopeHeading]}</span>
+                                    </div>
+                                  {/if}
+                                  <div
+                                    class="metric-context-target"
+                                    class:metric-context-target--content-morph={demandMorphing}
+                                    data-reorder-group={row.reorderable
+                                      ? `dashboard-metrics:${key}`
+                                      : undefined}
+                                    data-reorder-id={row.reorderable ? row.metric.id : undefined}
+                                    role="group"
+                                    aria-label={`${metricRowLabel(row)} options`}
+                                    use:pointerReorder={{
+                                      id: row.metric.id,
+                                      group: `dashboard-metrics:${key}`,
+                                      label: metricRowLabel(row),
+                                      disabled: !row.reorderable,
+                                      touchGripOnly: true,
+                                      onReorder: (targetId) =>
+                                        reorderMetricToTarget(row.metric.id, provider.id, targetId),
+                                      onStart: onReorderStart,
+                                      onEnd: onReorderEnd,
+                                    }}
+                                    oncontextmenu={(event) =>
+                                      openMetricMenu(event, provider.id, row.metric.id)}
+                                  >
+                                    {#if row.reorderable}
+                                      <button
+                                        class="metric-reorder-handle"
+                                        data-reorder-handle
+                                        data-reorder-touch-handle
+                                        type="button"
+                                        aria-label={`Move ${metricDefinition(row.metric.id)?.label ?? row.metric.id}`}
+                                        aria-describedby="reorder-instructions"
+                                        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                                        ><Icon
+                                          name="grip-lines"
+                                          size={13}
+                                          strokeWidth={2}
+                                        /></button
+                                      >
+                                    {/if}
+                                    <MetricRenderer
+                                      layout={row.metric}
+                                      {snapshot}
+                                      {settings}
+                                      {now}
+                                      {catalog}
+                                      viewMode={usageViewMode}
+                                      usageScope={row.usageScope}
+                                      {tokensOnly}
+                                      {reducedMotion}
+                                      {compact}
+                                      {onSettingsChange}
+                                    />
+                                  </div>
+                                </div>
+                              {/if}
+                            </div>
+                          {/each}
+                          {#if links.length > 0}
+                            <ProviderLinks
+                              {links}
+                              onOpen={(linkIndex) => onOpenProviderLink(provider.id, linkIndex)}
+                            />
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
+                </section>
+              {/each}
             {/each}
           </section>
         </section>
@@ -1072,12 +1201,12 @@
     }
 
     /* Room on both sides of the line, so each account reads as its own block. */
-    .upstream-account--compact + .upstream-account--compact {
+    .upstream-account--compact ~ .upstream-account--compact {
       margin-top: 9px;
       padding-top: 12px;
     }
 
-    .upstream-account--compact + .upstream-account--compact::before {
+    .upstream-account--compact ~ .upstream-account--compact::before {
       position: absolute;
       top: 0;
       right: 14px;
@@ -1092,7 +1221,13 @@
       min-height: 22px;
       align-items: center;
       gap: 6px;
-      padding: 0 8px 3px 14px;
+      padding: 0 14px 3px;
+    }
+
+    .upstream-account-mark {
+      display: inline-flex;
+      flex: none;
+      color: var(--text);
     }
 
     .upstream-account-name {
@@ -1125,6 +1260,8 @@
       width: 20px;
       height: 20px;
       flex: none;
+      /* The chevron, not its hover area, lines up with the readings below. */
+      margin-right: -5px;
       padding: 0;
       border: 0;
       border-radius: 6px;

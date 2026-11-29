@@ -8,7 +8,7 @@ import type {
   UsageScope,
 } from './types';
 import { sub2ApiDisplayName, sub2ApiPublicName } from './sub2ApiUpstreams';
-import { isCliProxyApiProvider } from './cliProxyApi';
+import { cliProxyApiCardName } from './cliProxyApi';
 
 export class ProviderCatalogIndex {
   readonly providers: ProviderDefinition[];
@@ -53,6 +53,9 @@ export class ProviderCatalogIndex {
   }
 
   resolvedDisplayName(id: string, providerNames?: Record<string, string>) {
+    // A CLIProxyAPI server is named once; its upstream cards follow it.
+    const cardName = cliProxyApiCardName(id, providerNames);
+    if (cardName) return cardName;
     const customName = providerNames?.[id]?.trim();
     if (customName) return customName;
     return sub2ApiDisplayName(id) ?? this.displayName(id);
@@ -63,10 +66,10 @@ export class ProviderCatalogIndex {
     providerNames?: Record<string, string>,
     upstream?: Sub2ApiSource,
   ) {
+    const cardName = cliProxyApiCardName(id, providerNames);
+    if (cardName) return cardName;
     const customName = providerNames?.[id]?.trim();
     if (customName) return customName;
-    // A CLIProxyAPI card's upstream is part of its id, so its definition names it.
-    if (isCliProxyApiProvider(id)) return this.displayName(id);
     if (this.supportsConnectionConfiguration(id)) return sub2ApiPublicName(upstream);
     return this.displayName(id);
   }

@@ -470,7 +470,9 @@
     if (!current) return;
     const parentSnapshot = viewState.providers[providerId]?.snapshot;
     const card = document.querySelector<HTMLElement>(
-      `[data-provider-id="${providerId}"]${accountId ? ` [data-account-id="${accountId}"]` : ''}`,
+      accountId
+        ? `[data-account-provider="${providerId}"][data-account-id="${accountId}"]`
+        : `[data-provider-id="${providerId}"]`,
     );
     if (!card) return;
     const account = parentSnapshot?.accounts?.find((account) => account.id === accountId);
@@ -562,7 +564,7 @@
       );
     }
     const server = parseCliProxyApiServerScreen(screen);
-    if (server) return cliProxyApiServerName(server);
+    if (server) return cliProxyApiServerName(server, settingsState?.settings.providerNames);
     return screen === 'settings' ? 'Settings' : 'Customize';
   }
   async function openAbout() {
@@ -1097,6 +1099,7 @@
                 onReorderEnd={endCustomizationGesture}
                 onCustomize={() => navigate('customize')}
                 onOpenProviderCustomize={(id) => void openProviderCustomization(id, true)}
+                onOpenServerCustomize={(server) => navigate(cliProxyApiServerScreen(server))}
                 onRenameProvider={openRenameProvider}
                 onShare={shareProvider}
                 onShareTotal={shareTotalSpend}
@@ -1144,6 +1147,8 @@
             {:else if parseCliProxyApiServerScreen(screen)}
               <CliProxyApiServerDetail
                 settings={settingsState.settings}
+                {catalog}
+                renamableProviderIds={settingsState.renamableProviderIds}
                 server={parseCliProxyApiServerScreen(screen) ?? 1}
                 onOpen={(id) => void openProviderCustomization(id)}
                 onChange={saveCustomization}

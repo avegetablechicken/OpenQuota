@@ -70,7 +70,7 @@ from this repository's official release page; on macOS, manual approval may be r
 - **[Sub2API](docs/providers/sub2api.md)** — user subscription limits and spend via API key, or Codex, Claude,
   Antigravity and Grok upstream account quotas via administrator login
 - **[CLIProxyAPI](docs/providers/cliproxyapi.md)** — Codex, Claude, Antigravity and Grok credential
-  quotas from a CLIProxyAPI server's management API, one card per upstream
+  quotas from a CLIProxyAPI server's management API, on one card per server
 
 Most providers use credentials already available on your computer. OpenRouter, Z.ai, Kimi, and
 MiniMax require API keys, which you can add in Customize; OpenQuota stores them securely in your

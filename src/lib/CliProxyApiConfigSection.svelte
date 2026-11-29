@@ -21,15 +21,19 @@
   interface Props {
     /** Any card of the server; the connection is the whole server's. */
     providerId: string;
+    /** The server's name, as the dashboard shows it. */
+    name?: string;
     /** Called once the server is removed, with a warning when its cards could not follow. */
     onRemove?: (warning?: string) => void;
     children?: Snippet;
   }
 
-  let { providerId, onRemove = () => {}, children }: Props = $props();
+  let { providerId, name, onRemove = () => {}, children }: Props = $props();
 
   const leadId = $derived(cliProxyApiLeadId(providerId));
-  const serverName = $derived(cliProxyApiServerName(parseCliProxyApiId(providerId)?.server ?? 1));
+  const serverName = $derived(
+    name ?? cliProxyApiServerName(parseCliProxyApiId(providerId)?.server ?? 1),
+  );
   const notConfigured: CliProxyApiConfigState = { configured: false, address: '' };
   let connectionState = $state<CliProxyApiConfigState>(notConfigured);
   let open = $state(false);

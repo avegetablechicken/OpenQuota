@@ -134,7 +134,7 @@
     return {
       key: cliProxyApiServerScreen(server.server),
       server,
-      name: cliProxyApiServerName(server.server),
+      name: cliProxyApiServerName(server.server, settings.providerNames),
       enabled: server.cards.some((card) => card.enabled),
       ids,
       order: Math.min(...ids.map((id) => settingsOrder.get(id) ?? 0)),

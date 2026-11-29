@@ -79,6 +79,13 @@ pub fn parse_provider_id(id: &str) -> Option<(usize, Upstream)> {
 }
 
 /// Whether a provider id is a CLIProxyAPI card's.
+/// For a CLIProxyAPI card, the card its server's name is saved under, and the upstream the card
+/// shows. A server is named once, as one dashboard card; its upstream cards add their upstream.
+pub fn named_by(id: &str) -> Option<(String, Upstream)> {
+    let (server, upstream) = parse_provider_id(id)?;
+    Some((provider_id(server, Upstream::Codex), upstream))
+}
+
 pub fn is_provider(id: &str) -> bool {
     parse_provider_id(id).is_some()
 }

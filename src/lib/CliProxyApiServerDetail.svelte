@@ -3,7 +3,10 @@
   import CliProxyApiConfigSection from './CliProxyApiConfigSection.svelte';
   import Icon from './Icon.svelte';
   import ProviderIcon from './ProviderIcon.svelte';
+  import ProviderNameSection from './ProviderNameSection.svelte';
   import ProviderProxySection from './ProviderProxySection.svelte';
+  import type { ProviderCatalogIndex } from './metrics';
+  import { canRenameProvider } from './providerNames';
   import {
     cliProxyApiProviderId,
     cliProxyApiServerName,
@@ -16,12 +19,14 @@
 
   interface Props {
     settings: AppSettings;
+    catalog: ProviderCatalogIndex;
+    renamableProviderIds: string[];
     /** The server slot, from 1. */
     server: number;
     /** Opens an upstream card's own customization. */
     onOpen: (providerId: string) => void;
     onChange: (settings: AppSettings) => void;
-    /** Saves settings outside the layout undo history: the server's proxy. */
+    /** Saves settings outside the layout undo history: the server's name and proxy. */
     onNameChange: (settings: AppSettings) => void;
     onRemoved?: (warning?: string) => void;
     onContentMorph?: () => void;
@@ -30,6 +35,8 @@
 
   let {
     settings,
+    catalog,
+    renamableProviderIds,
     server,
     onOpen,
     onChange,
@@ -45,6 +52,7 @@
   // The connection and its proxy are the server's; settings keep them under its first card.
   const leadId = $derived(cliProxyApiProviderId(server, 'codex'));
   const leadLayout = $derived(settings.providers.find((provider) => provider.id === leadId));
+  const serverName = $derived(cliProxyApiServerName(server, settings.providerNames));
   const cards = $derived(
     cliProxyApiUpstreams.flatMap((upstream) => {
       const layout = settings.providers.find(
@@ -64,8 +72,18 @@
   }
 </script>
 
-<section class="screen customize-detail" aria-label={`Customize ${cliProxyApiServerName(server)}`}>
-  <CliProxyApiConfigSection providerId={leadId} onRemove={onRemoved}>
+<section class="screen customize-detail" aria-label={`Customize ${serverName}`}>
+  {#if leadLayout && canRenameProvider(leadId, renamableProviderIds)}
+    <!-- The server's name is its card's on the dashboard; its upstream cards follow it. -->
+    <ProviderNameSection
+      {settings}
+      provider={leadLayout}
+      {catalog}
+      placeholder={cliProxyApiServerName(server)}
+      onChange={onNameChange}
+    />
+  {/if}
+  <CliProxyApiConfigSection providerId={leadId} name={serverName} onRemove={onRemoved}>
     {#if cards.length > 0}
       <div class="customize-group" role="group" aria-labelledby="cliproxyapi-upstreams">
         <h2 id="cliproxyapi-upstreams">Upstreams</h2>

@@ -103,12 +103,18 @@ impl ProviderRegistry {
     }
 
     pub fn display_name(&self, id: &str, settings: &AppSettings) -> Option<String> {
-        let custom_name = settings
-            .provider_names
-            .get(id)
-            .map(|name| name.trim())
-            .filter(|name| !name.is_empty());
-        custom_name.map(str::to_owned).or_else(|| {
+        let custom = |key: &str| {
+            settings
+                .provider_names
+                .get(key)
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+        };
+        let custom_name = match super::cliproxyapi::named_by(id) {
+            Some((server, upstream)) => custom(&server).map(|name| format!("{name} · {upstream}")),
+            None => custom(id).map(str::to_owned),
+        };
+        custom_name.or_else(|| {
             self.runtimes
                 .get(id)
                 .map(|provider| provider.display_name())
@@ -443,6 +449,38 @@ mod tests {
             Some("Work")
         );
         assert_eq!(registry.display_name("missing", &settings), None);
+    }
+
+    #[test]
+    fn names_each_cliproxyapi_upstream_card_after_its_server() {
+        let registry = ProviderRegistry::new(vec![
+            runtime(definition("cliproxyapi@codex")),
+            runtime(definition("cliproxyapi@claude-2")),
+        ])
+        .unwrap();
+        let mut settings = crate::models::AppSettings::default();
+        settings
+            .provider_names
+            .insert("cliproxyapi@codex".into(), " Home ".into());
+        settings
+            .provider_names
+            .insert("cliproxyapi@claude-2".into(), "Ignored".into());
+        settings
+            .provider_names
+            .insert("cliproxyapi@codex-2".into(), "Office".into());
+
+        assert_eq!(
+            registry
+                .display_name("cliproxyapi@codex", &settings)
+                .as_deref(),
+            Some("Home · Codex")
+        );
+        assert_eq!(
+            registry
+                .display_name("cliproxyapi@claude-2", &settings)
+                .as_deref(),
+            Some("Office · Claude")
+        );
     }
 
     #[test]

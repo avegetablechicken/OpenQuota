@@ -1,9 +1,10 @@
 # CLIProxyAPI
 
 A CLIProxyAPI server keeps OAuth credentials for several upstreams and serves them all through
-one port. OpenQuota connects to the server once and shows one card per upstream: **CLIProxyAPI ·
-Codex**, **CLIProxyAPI · Claude**, **CLIProxyAPI · Antigravity** and **CLIProxyAPI · Grok**. Each
-card lists the server's enabled credentials for that upstream, one account per credential.
+one port. OpenQuota connects to the server once and shows the whole server on one dashboard card,
+**CLIProxyAPI**. The card lists the server's enabled credentials, one account per credential, in
+upstream order: Codex, Claude, Antigravity, then Grok. Each account is marked with its upstream's
+icon and shows that upstream's quotas.
 
 ## Setup
 
@@ -16,25 +17,32 @@ item can be added, **Add Account** opens the new server directly. Under **Server
 - **Management key**: the server's `remote-management.secret-key`.
 
 Select **Save**. OpenQuota stores the address and key once, in the operating system's credential
-store, and adds the four upstream cards together. Nothing is entered per upstream.
+store, and reads all four upstreams together. Nothing is entered per upstream.
 
 Customize lists each server once, as **CLIProxyAPI**, with its address and how many credentials
-it has. Its switch shows or hides all of the server's cards, and dragging it moves them together
-among the other cards. Open it to see the server's own page:
+it has. Its switch shows or hides the server's card, and dragging it, here or on the dashboard,
+moves the card among the others. Open it to see the server's own page:
 
+- **Name** names the server's card. Its upstreams follow it everywhere else, such as
+  `Home · Codex` in the menu bar. The card's **Rename…** menu item changes the same name.
 - **Server** edits the connection. To keep the saved key, leave **Management key** empty. A
   different address needs its key entered again. The key is never returned to the interface.
 - **Upstreams** lists Codex, Claude, Antigravity and Grok with their credential counts. Each has
-  a switch for its dashboard card, and opens that card's metric layout.
+  a switch that shows or hides its accounts on the server's card, and opens the metric layout
+  those accounts use.
 - **Proxy** applies to every request OpenQuota sends to the server. CLIProxyAPI reaches each
   upstream itself, through the credential's own proxy.
-- **Remove Server** removes the key and the cards of all its upstreams.
+- **Remove Server** removes the key and the server's card.
 
 You can add up to four servers. A server with the same address and the same key as one already
 added is refused as a duplicate. The same server with a different management key is accepted.
 
-An upstream with no enabled credentials on the server has no dashboard card. On the server's page,
-its row says **No enabled credentials**, marked with a yellow dot.
+An upstream with no enabled credentials on the server shows no accounts on the card. On the server's
+page, its row says **No enabled credentials**, marked with a yellow dot.
+
+Right-click the card's title to hide, refresh or customize the whole server. Right-click an
+account for the same actions on its upstream alone, or to share that account's screenshot. If an
+upstream cannot be read, the card names that upstream in its error.
 
 ## How quotas are read
 
@@ -58,16 +66,17 @@ Claude's server clock offset, and Antigravity's project and model discovery. Up 
 credentials are read at once.
 
 Rate limit resets are read-only. OpenQuota does not claim a reset for an account it does not sign
-in to. CLIProxyAPI cards show no token history, because the management API does not report usage
-per credential.
+in to. The CLIProxyAPI card shows no token history, because the management API does not report
+usage per credential.
 
 ## Account states
 
 - A credential CLIProxyAPI cannot use now (`unavailable`, or status `error`) shows the reason
-  CLIProxyAPI gives on its card. Its usage is still read.
-- CLIProxyAPI renews credentials itself. If an upstream refuses a credential's token, the card asks
-  you to sign in to that credential again in CLIProxyAPI.
-- If one credential's reading fails, its card keeps its last reading and shows why. The other
+  CLIProxyAPI gives in the card's warning. Its usage is still read.
+- CLIProxyAPI renews credentials itself. If an upstream refuses a credential's token, the card's
+  warning asks you to sign in to that credential again in CLIProxyAPI.
+- If one credential's reading fails, its account keeps its last reading and the card's warning
+  says why. The other
   credentials still refresh.
 
 ## Troubleshooting

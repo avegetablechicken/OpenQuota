@@ -148,7 +148,8 @@
     class="screen customize-detail"
     aria-label={`Customize ${providerDisplayName(provider.id)}`}
   >
-    {#if canRenameProvider(provider.id, renamableProviderIds)}
+    <!-- A CLIProxyAPI server is named on its own screen, as one card. -->
+    {#if canRenameProvider(provider.id, renamableProviderIds) && !isCliProxyApiProvider(provider.id)}
       <ProviderNameSection
         {settings}
         {provider}
