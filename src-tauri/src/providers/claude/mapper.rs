@@ -312,8 +312,9 @@ pub(crate) fn map_cedar_ember_resets(body: &Value, now: DateTime<Utc>) -> Option
     })
 }
 
-/// Maps Sub2API's `/api/v1/admin/accounts/:id/claude/reset-credits` payload as a read-only
-/// `sub2apiRateLimitResets` value metric.
+/// Maps Sub2API's `/api/v1/admin/accounts/:id/claude/reset-credits` payload as the
+/// `sub2apiRateLimitResets` value metric. A credit is usable when Sub2API says it is and no
+/// cooldown is running: Sub2API redeems the grant Claude names next.
 pub(crate) fn map_sub2api_claude_reset_credits(
     body: &Value,
     now: DateTime<Utc>,
@@ -324,6 +325,10 @@ pub(crate) fn map_sub2api_claude_reset_credits(
     if body.get("eligible").and_then(Value::as_bool) != Some(true) {
         return None;
     }
+    let cooldown_active = body
+        .get("cooldown_until")
+        .and_then(reset_date)
+        .is_some_and(|until| until > now);
     let mut total: u64 = 0;
     let mut expiries_at = Vec::new();
     let mut reset_credits = Vec::new();
@@ -347,6 +352,8 @@ pub(crate) fn map_sub2api_claude_reset_credits(
                 continue;
             }
             let kind = classify_reset_kind(credit);
+            let redeemable =
+                !cooldown_active && credit.get("redeemable").and_then(Value::as_bool) == Some(true);
             total += left;
             for _ in 0..left {
                 if let Some(expiry) = expires_at {
@@ -356,7 +363,7 @@ pub(crate) fn map_sub2api_claude_reset_credits(
                     claim_account: None,
                     expires_at,
                     kind,
-                    redeemable: false,
+                    redeemable,
                 });
             }
         }
@@ -842,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_sub2api_claude_reset_credits_using_total_held_resets_as_read_only() {
+    fn maps_sub2api_claude_reset_credits_with_the_grants_sub2api_can_redeem() {
         let now = Utc.with_ymd_and_hms(2026, 11, 11, 0, 0, 0).unwrap();
         let body = serde_json::json!({
             "eligible": true,
@@ -870,6 +877,19 @@ mod tests {
         assert_eq!(metric.expiries_at.len(), 3);
         assert_eq!(metric.reset_credits[0].kind, ResetCreditKind::Fable);
         assert_eq!(metric.reset_credits[1].kind, ResetCreditKind::Full);
+        // Sub2API names the usable grant; the others wait their turn.
+        assert_eq!(
+            metric
+                .reset_credits
+                .iter()
+                .map(|credit| credit.redeemable)
+                .collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        // A running cooldown makes none usable.
+        let mut cooling = body.clone();
+        cooling["cooldown_until"] = serde_json::json!("2026-11-17T09:00:00Z");
+        let metric = map_sub2api_claude_reset_credits(&cooling, now).unwrap();
         assert!(metric.reset_credits.iter().all(|credit| !credit.redeemable));
 
         assert!(map_sub2api_claude_reset_credits(

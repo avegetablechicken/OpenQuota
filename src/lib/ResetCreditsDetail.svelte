@@ -1,6 +1,11 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { claimClaudeResetCredit, claimCodexResetCredit, refreshProviderUsage } from './backend';
+  import {
+    claimClaudeResetCredit,
+    claimCodexResetCredit,
+    claimUpstreamResetCredit,
+    refreshProviderUsage,
+  } from './backend';
   import { getResetClaim, startResetClaim, finishResetClaim } from './resetClaims';
   import {
     clampFixedPopoverTop,
@@ -8,13 +13,19 @@
     type VerticalBounds,
   } from './floatingPosition';
   import { formatReset } from './pacing';
-  import type { ResetClaimOutcome, ResetCreditDetail, ResetCreditKind } from './types';
+  import type {
+    ResetClaimOutcome,
+    ResetClaimTarget,
+    ResetCreditDetail,
+    ResetCreditKind,
+  } from './types';
 
   interface Props {
     title: string;
     provider?: 'codex' | 'claude';
-    /** For an account managed elsewhere: the timeline without its claim action. */
-    readOnly?: boolean;
+    /** Resets of an upstream account, claimed through the connection that keeps it, or none
+     * when the card cannot name the account. */
+    upstreamTarget?: ResetClaimTarget | null;
     count: number;
     expiries: string[];
     resetCredits?: ResetCreditDetail[];
@@ -35,6 +46,7 @@
     kind: ResetCreditKind | null;
     kindLabel: string | null;
     redeemable: boolean;
+    unusableReason: string;
     number: number;
     severity: 'normal' | 'warning' | 'critical';
     exact: string;
@@ -44,7 +56,7 @@
   let {
     title,
     provider = 'codex',
-    readOnly = false,
+    upstreamTarget,
     count,
     expiries,
     resetCredits = [],
@@ -67,8 +79,13 @@
     `The reset may have been applied. Check the latest usage in ${provider === 'claude' ? 'Claude' : 'Codex'} before using another reset.`,
   );
 
+  // An upstream account's claims are its own, apart from any local login's.
+  const claimScope = $derived(
+    upstreamTarget ? `${upstreamTarget.providerId}/${upstreamTarget.accountId}` : provider,
+  );
+
   function claimKey(entry: ResetEntry) {
-    return `${provider}:${entry.claimKey}`;
+    return `${claimScope}:${entry.claimKey}`;
   }
 
   function claimBlocked(entry: ResetEntry) {
@@ -100,7 +117,17 @@
     index: number,
     claimAccount: string | null = null,
   ): ResetEntry {
-    redeemable = redeemable && (provider !== 'claude' || claimAccount !== null);
+    let unusableReason = 'Not usable right now';
+    if (upstreamTarget === null) {
+      redeemable = false;
+    } else if (upstreamTarget) {
+      if (upstreamTarget.earliestOnly && index > 0) {
+        redeemable = false;
+        unusableReason = 'The earliest reset is used first';
+      }
+    } else {
+      redeemable = redeemable && (provider !== 'claude' || claimAccount !== null);
+    }
     if (!expiry) {
       return {
         id: `${claimAccount ?? ''}:none:${kind ?? 'default'}:${index}`,
@@ -110,6 +137,7 @@
         kind,
         kindLabel: formatKindLabel(kind),
         redeemable,
+        unusableReason,
         number: index + 1,
         severity: 'normal',
         exact: 'No expiry',
@@ -138,6 +166,7 @@
       kind,
       kindLabel: formatKindLabel(kind),
       redeemable,
+      unusableReason,
       number: index + 1,
       severity,
       exact: imminent ? 'Expiring soon' : exact,
@@ -236,19 +265,29 @@
     const context = entriesContext;
     const claimProvider = provider;
     pendingId = entry.id;
+    const target = upstreamTarget;
     let outcome: ResetClaimOutcome;
     try {
-      outcome =
-        claimProvider === 'claude'
+      outcome = target
+        ? await claimUpstreamResetCredit(
+            target.providerId,
+            target.accountId,
+            entry.expiry,
+            entry.kind,
+            requestId,
+          )
+        : claimProvider === 'claude'
           ? await claimClaudeResetCredit(entry.expiry, entry.kind, entry.claimAccount!, requestId)
           : entry.expiry
             ? await claimCodexResetCredit(entry.expiry, requestId)
             : 'failed';
     } catch {
-      outcome = claimProvider === 'claude' ? 'uncertain' : 'failed';
-      if (claimProvider === 'claude') {
+      // A connection's claim, like Claude's, may have been applied before its answer was lost.
+      const refreshed = target ? target.providerId : claimProvider === 'claude' ? 'claude' : null;
+      outcome = refreshed ? 'uncertain' : 'failed';
+      if (refreshed) {
         try {
-          await refreshProviderUsage('claude');
+          await refreshProviderUsage(refreshed);
         } catch {
           /* Keep the unresolved request. */
         }
@@ -358,7 +397,7 @@
                   </div>
                 </div>
               {:else}
-                <div class:reset-entry--read-only={readOnly} class="reset-entry">
+                <div class="reset-entry">
                   <span class="reset-entry-label">
                     <span>{entry.exact}</span>
                     {#if entry.kindLabel}
@@ -371,21 +410,19 @@
                   </span>
                   <div class="reset-trailing">
                     {#if entry.relative}<small>{entry.relative}</small>{/if}
-                    {#if !readOnly}
-                      <button
-                        class="reset-use"
-                        type="button"
-                        data-reset-trigger={index}
-                        aria-label={`Use reset expiring ${entry.exact}`}
-                        title={claimBlocked(entry)
-                          ? 'Previous reset is unresolved'
-                          : entry.redeemable
-                            ? undefined
-                            : 'Not usable right now'}
-                        disabled={!entry.redeemable || pendingId !== null || claimBlocked(entry)}
-                        onclick={() => void beginClaim(entry, index)}>Use</button
-                      >
-                    {/if}
+                    <button
+                      class="reset-use"
+                      type="button"
+                      data-reset-trigger={index}
+                      aria-label={`Use reset expiring ${entry.exact}`}
+                      title={claimBlocked(entry)
+                        ? 'Previous reset is unresolved'
+                        : entry.redeemable
+                          ? undefined
+                          : entry.unusableReason}
+                      disabled={!entry.redeemable || pendingId !== null || claimBlocked(entry)}
+                      onclick={() => void beginClaim(entry, index)}>Use</button
+                    >
                   </div>
                 </div>
               {/if}
@@ -544,8 +581,8 @@
       transition: opacity 100ms ease;
     }
 
-    .reset-entry:not(.reset-entry--read-only):hover .reset-trailing > small,
-    .reset-entry:not(.reset-entry--read-only):focus-within .reset-trailing > small {
+    .reset-entry:hover .reset-trailing > small,
+    .reset-entry:focus-within .reset-trailing > small {
       opacity: 0;
     }
 

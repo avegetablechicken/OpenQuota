@@ -444,24 +444,34 @@ pub struct ClaudeOAuthConfig {
 
 impl ClaudeOAuthConfig {
     pub fn api_base(&self) -> String {
-        let trimmed = self.usage_url.trim_end_matches('/');
-        trimmed
-            .strip_suffix("/api/oauth/usage")
-            .or_else(|| trimmed.strip_suffix("/usage"))
-            .unwrap_or(trimmed)
-            .to_owned()
+        api_base(&self.usage_url)
     }
 
     pub fn profile_url(&self) -> String {
-        format!("{}/api/oauth/profile", self.api_base())
+        profile_url(&self.api_base())
     }
 
     pub fn reset_rate_limits_url(&self, organization_uuid: &str) -> String {
-        format!(
-            "{}/api/organizations/{organization_uuid}/reset_rate_limits",
-            self.api_base()
-        )
+        reset_rate_limits_url(&self.api_base(), organization_uuid)
     }
+}
+
+/// The API root a usage endpoint is under.
+pub(crate) fn api_base(usage_url: &str) -> String {
+    let trimmed = usage_url.trim_end_matches('/');
+    trimmed
+        .strip_suffix("/api/oauth/usage")
+        .or_else(|| trimmed.strip_suffix("/usage"))
+        .unwrap_or(trimmed)
+        .to_owned()
+}
+
+pub(crate) fn profile_url(api_base: &str) -> String {
+    format!("{api_base}/api/oauth/profile")
+}
+
+pub(crate) fn reset_rate_limits_url(api_base: &str, organization_uuid: &str) -> String {
+    format!("{api_base}/api/organizations/{organization_uuid}/reset_rate_limits")
 }
 
 pub(super) fn has_local_credentials(scope: &ClaudeCredentialScope) -> bool {

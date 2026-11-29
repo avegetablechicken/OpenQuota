@@ -80,9 +80,10 @@ pub(crate) const METRIC_SUFFIXES: &[&str] = &[
     "last30",
 ];
 
-/// The source id of an upstream's read-only reset credits. Its Sub2API name predates
-/// CLIProxyAPI and stays, since saved layouts and normalization name it.
-pub(crate) const READ_ONLY_RESETS_SOURCE: &str = "sub2apiRateLimitResets";
+/// The source id of an upstream account's reset credits, claimed through the connection that
+/// keeps the account. Its Sub2API name predates CLIProxyAPI and stays, since saved layouts and
+/// normalization name it.
+pub(crate) const UPSTREAM_RESETS_SOURCE: &str = "sub2apiRateLimitResets";
 
 /// A connection's metric definitions: those of [`METRIC_SUFFIXES`] that `keep` admits.
 pub(crate) fn definition(
@@ -203,7 +204,7 @@ pub(crate) fn definition(
         MetricDefinition::value(
             &metric_id("rateLimitResets"),
             "Rate Limit Resets",
-            READ_ONLY_RESETS_SOURCE,
+            UPSTREAM_RESETS_SOURCE,
             true,
             MetricSection::OnDemand,
             false,
@@ -328,29 +329,27 @@ pub(crate) fn normalize_refreshed_quotas(
     normalized
 }
 
-/// Keeps only a Codex reading's reset credits, with their expiries, as read-only information: an
-/// account managed elsewhere is not claimed from here.
-pub(crate) fn read_only_codex_resets(value_metrics: &mut Vec<ValueMetric>) {
+/// Keeps only a Codex reading's reset credits, as the upstream account's: claimed through the
+/// connection that keeps the account, not as a local login's.
+pub(crate) fn upstream_codex_resets(value_metrics: &mut Vec<ValueMetric>) {
     value_metrics.retain_mut(|metric| {
         if metric.id != "rateLimitResets" {
             return false;
         }
-        metric.id = READ_ONLY_RESETS_SOURCE.into();
+        metric.id = UPSTREAM_RESETS_SOURCE.into();
         true
     });
 }
 
-/// Keeps only a Claude reading's reset credits, as read-only information.
-pub(crate) fn read_only_claude_resets(value_metrics: &mut Vec<ValueMetric>) {
+/// Keeps only a Claude reading's reset credits, as the upstream account's: claimed through the
+/// connection that keeps the account, not as a local login's.
+pub(crate) fn upstream_claude_resets(value_metrics: &mut Vec<ValueMetric>) {
     for metric in value_metrics.iter_mut() {
         if metric.id == "claudeRateLimitResets" {
-            metric.id = READ_ONLY_RESETS_SOURCE.into();
-            for credit in &mut metric.reset_credits {
-                credit.redeemable = false;
-            }
+            metric.id = UPSTREAM_RESETS_SOURCE.into();
         }
     }
-    value_metrics.retain(|metric| metric.id == READ_ONLY_RESETS_SOURCE);
+    value_metrics.retain(|metric| metric.id == UPSTREAM_RESETS_SOURCE);
 }
 
 /// A snapshot with no reading yet.

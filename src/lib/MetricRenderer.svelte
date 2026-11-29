@@ -1,5 +1,6 @@
 <script lang="ts">
   import { slide } from 'svelte/transition';
+  import { isCliProxyApiProvider } from './cliProxyApi';
   import { usageSourceNote, type ProviderCatalogIndex } from './metrics';
   import { springMotion } from './motion';
   import QuotaMetric from './QuotaMetric.svelte';
@@ -14,6 +15,7 @@
     AppSettings,
     MetricLayout,
     ProviderSnapshot,
+    ResetClaimTarget,
     UsageHistory,
     UsageScope,
     UsageViewMode,
@@ -31,6 +33,8 @@
     reducedMotion?: boolean;
     /** One account among several in a card: quotas fit on two short lines. */
     compact?: boolean;
+    /** The upstream account a connection card's row shows. */
+    accountId?: string;
     onSettingsChange: (settings: AppSettings) => void;
   }
   let {
@@ -44,6 +48,7 @@
     tokensOnly = false,
     reducedMotion = false,
     compact = false,
+    accountId,
     onSettingsChange,
   }: Props = $props();
   const definition = $derived(catalog.metric(layout.id));
@@ -68,6 +73,18 @@
     const source = definition?.source;
     if (source?.kind !== 'value' && source?.kind !== 'quotaOrValue') return null;
     return snapshot.valueMetrics.find((item) => item.id === source.sourceId) ?? null;
+  });
+  // A connection card's account claims its resets through the connection. Sub2API lets ChatGPT
+  // pick the Codex credit, so it offers only the earliest; CLIProxyAPI claims the one chosen.
+  const claimTarget = $derived.by((): ResetClaimTarget | null => {
+    const upstream = snapshot.upstreamProviderId;
+    if (!accountId || (upstream !== 'codex' && upstream !== 'claude')) return null;
+    return {
+      providerId: snapshot.providerId,
+      accountId,
+      upstream,
+      earliestOnly: upstream === 'codex' && !isCliProxyApiProvider(snapshot.providerId),
+    };
   });
   const statusMetric = $derived.by(() => {
     const source = definition?.source;
@@ -105,6 +122,7 @@
     metric={valueMetric}
     {now}
     timeFormat={settings.timeFormat}
+    {claimTarget}
   />
 {:else if compact && (definition?.source.kind === 'quota' || definition?.source.kind === 'quotaOrValue')}
   <section class="metric metric--no-data quota-line" aria-label={`${definition.label} quota`}>
@@ -171,5 +189,6 @@
     metric={valueMetric}
     {now}
     timeFormat={settings.timeFormat}
+    {claimTarget}
   />
 {/if}

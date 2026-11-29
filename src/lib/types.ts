@@ -29,6 +29,16 @@ export interface ResetCreditDetail {
   redeemable: boolean;
 }
 
+/** The connection card and upstream account a Sub2API or CLIProxyAPI card's resets are claimed
+ * through. */
+export interface ResetClaimTarget {
+  providerId: string;
+  accountId: string;
+  upstream: 'codex' | 'claude';
+  /** The connection picks the credit itself, so only the earliest is offered. */
+  earliestOnly: boolean;
+}
+
 export interface ValueMetric {
   id: string;
   label: string;

@@ -17,10 +17,10 @@ use serde_json::{json, Value};
 use tempfile::{tempdir, TempDir};
 
 use super::{
-    client::CliProxyApiError, config::SecretStore, definition, parse_provider_id, provider_id,
-    CliProxyApiConfigInput, CliProxyApiProvider, CliProxyApiProviders, SIGN_IN_AGAIN,
+    account_id, client::CliProxyApiError, config::SecretStore, definition, parse_provider_id,
+    provider_id, CliProxyApiConfigInput, CliProxyApiProvider, CliProxyApiProviders, SIGN_IN_AGAIN,
 };
-use crate::models::{ProviderNoticeTone, ProviderSnapshot};
+use crate::models::{ProviderNoticeTone, ProviderSnapshot, ResetClaimOutcome, ResetCreditKind};
 use crate::providers::{upstream_accounts::Upstream, ProviderRegistry, UsageProvider};
 
 const KEY: &str = "management-secret";
@@ -469,7 +469,7 @@ fn codex_credentials_are_read_with_the_official_request_through_the_relay() {
 }
 
 #[test]
-fn claude_readings_keep_the_server_clock_offset_and_read_only_resets() {
+fn claude_readings_keep_the_server_clock_offset_and_upstream_resets() {
     let date = (chrono::Utc::now() + chrono::Duration::seconds(120)).to_rfc2822();
     let fake = fake(
         json!([{"provider": "claude", "auth_index": "a", "email": "a@example.test"}]),
@@ -501,6 +501,138 @@ fn claude_readings_keep_the_server_clock_offset_and_read_only_resets() {
         .value_metrics
         .iter()
         .all(|metric| metric.id == "sub2apiRateLimitResets"));
+}
+
+#[test]
+fn a_codex_reset_is_claimed_through_the_relay_and_a_retry_keeps_its_credit() {
+    let lists = Arc::new(Mutex::new(0));
+    let listed = lists.clone();
+    let fake = fake(
+        json!([{"provider": "codex", "auth_index": "a", "email": "a@example.test",
+                "id_token": {"chatgpt_account_id": "acct-a"}}]),
+        Arc::new(move |call: &Value| {
+            assert_eq!(call["auth_index"], "a");
+            assert_eq!(header(call, "Authorization"), Some("Bearer $TOKEN$"));
+            assert_eq!(header(call, "ChatGPT-Account-Id"), Some("acct-a"));
+            let url = call["url"].as_str().unwrap();
+            if url == crate::providers::codex::client::RESET_CREDITS_URL {
+                let mut count = listed.lock().unwrap();
+                *count += 1;
+                // The second list no longer has the credit the first claim matched.
+                let credits = if *count == 1 {
+                    json!([
+                        {"id": "credit-early", "expires_at": "2026-12-01T00:00:00Z"},
+                        {"id": "credit-late", "status": "available", "expires_at": "2026-12-05T00:00:00Z"}
+                    ])
+                } else {
+                    json!([{"id": "credit-other", "expires_at": "2026-12-05T00:00:00Z"}])
+                };
+                (200, json!({}), json!({"credits": credits}).to_string())
+            } else if url == crate::providers::codex::client::CONSUME_RESET_CREDIT_URL {
+                assert_eq!(call["method"], "POST");
+                let data: Value = serde_json::from_str(call["data"].as_str().unwrap()).unwrap();
+                assert_eq!(data["credit_id"], "credit-late");
+                assert_eq!(data["redeem_request_id"], "request-1");
+                (200, json!({}), json!({"code": "reset"}).to_string())
+            } else {
+                (404, json!({}), String::new())
+            }
+        }),
+    );
+    let setup = setup(&fake.address);
+    let expiry = chrono::Utc.with_ymd_and_hms(2026, 12, 5, 0, 0, 0).unwrap();
+    let claim = |account: &str, request: &str| {
+        setup.providers.claim_reset_credit(
+            "cliproxyapi@codex",
+            account,
+            Some(expiry),
+            None,
+            request,
+        )
+    };
+
+    assert_eq!(
+        claim(&account_id("a"), "request-1"),
+        ResetClaimOutcome::Success
+    );
+    assert_eq!(
+        claim(&account_id("a"), "request-1"),
+        ResetClaimOutcome::Success
+    );
+    assert_eq!(
+        *lists.lock().unwrap(),
+        1,
+        "a retry reuses the matched credit"
+    );
+    // A credential the server no longer lists is not claimed for.
+    let calls = fake.calls.lock().unwrap().len();
+    assert_eq!(
+        claim(&account_id("gone"), "request-2"),
+        ResetClaimOutcome::Failed
+    );
+    assert_eq!(fake.calls.lock().unwrap().len(), calls);
+}
+
+#[test]
+fn a_claude_reset_is_matched_and_redeemed_through_the_relay() {
+    const ORGANIZATION: &str = "550e8400-e29b-41d4-a716-446655440000";
+    let fake = fake(
+        json!([{"provider": "claude", "auth_index": "c", "email": "c@example.test"}]),
+        Arc::new(move |call: &Value| {
+            assert_eq!(call["auth_index"], "c");
+            assert_eq!(header(call, "Authorization"), Some("Bearer $TOKEN$"));
+            let url = call["url"].as_str().unwrap();
+            if url == "https://api.anthropic.com/api/oauth/profile" {
+                let profile = json!({"account": {"uuid": "account-c"},
+                                     "organization": {"uuid": ORGANIZATION}});
+                (200, json!({}), profile.to_string())
+            } else if url == "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1"
+            {
+                let status = json!({"cedar_ember": {
+                    "eligible": true, "at_limit": true, "next_grant_id": "grant-a",
+                    "grants": [{"id": "grant-a", "resets_left": 1, "usable_now": true,
+                                "ends_at": "2099-01-01T00:00:00Z",
+                                "clears": ["five_hour", "seven_day"]}]
+                }});
+                (200, json!({}), status.to_string())
+            } else if url
+                == format!(
+                    "https://api.anthropic.com/api/organizations/{ORGANIZATION}/reset_rate_limits"
+                )
+            {
+                assert_eq!(call["method"], "POST");
+                let data: Value = serde_json::from_str(call["data"].as_str().unwrap()).unwrap();
+                assert_eq!(data["grant_id"], "grant-a");
+                assert_eq!(data["request_id"], "request-1");
+                (200, json!({}), json!({"result": "reset"}).to_string())
+            } else {
+                (404, json!({}), String::new())
+            }
+        }),
+    );
+    let setup = setup(&fake.address);
+    let claim = |kind, request: &str| {
+        setup.providers.claim_reset_credit(
+            "cliproxyapi@claude",
+            &account_id("c"),
+            Some(chrono::Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0).unwrap()),
+            Some(kind),
+            request,
+        )
+    };
+
+    assert_eq!(
+        claim(ResetCreditKind::Full, "request-1"),
+        ResetClaimOutcome::Success
+    );
+    // A grant of another kind than the one offered is not redeemed.
+    let redeems = |calls: &[Value]| calls.iter().filter(|call| call["method"] == "POST").count();
+    assert_eq!(redeems(&fake.calls.lock().unwrap()), 1);
+    assert_eq!(
+        claim(ResetCreditKind::Fable, "request-2"),
+        ResetClaimOutcome::NoCredit
+    );
+    assert_eq!(redeems(&fake.calls.lock().unwrap()), 1);
 }
 
 #[test]

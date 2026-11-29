@@ -63,6 +63,22 @@ export function claimClaudeResetCredit(
   });
 }
 
+export function claimUpstreamResetCredit(
+  providerId: string,
+  accountId: string,
+  expiresAt: string | null,
+  kind: ResetCreditKind | null,
+  redeemRequestId: string,
+) {
+  return invoke<ResetClaimOutcome>('claim_upstream_reset_credit', {
+    providerId,
+    accountId,
+    expiresAt,
+    kind,
+    redeemRequestId,
+  });
+}
+
 export function openProviderLink(providerId: string, linkIndex: number) {
   return invoke<void>('open_provider_link', { providerId, linkIndex });
 }

@@ -24,27 +24,41 @@ Switching **Track** or **Upstream** on an existing connection preserves metric v
 
 ### What it tracks
 
-| Metric            | Meaning                                                 |
-| ----------------- | ------------------------------------------------------- |
-| Session           | Codex rolling session window, when reported             |
-| Weekly            | Codex weekly window                                     |
-| Spark             | Spark session window, when reported                     |
-| Spark Weekly      | Spark weekly window, when reported                      |
-| Rate Limit Resets | Available reset credits, shown as read-only information |
-| Today, Yesterday, Last 30 Days | Token counts and cost for the upstream accounts |
-| Model breakdown | Token counts and cost per model and account |
+| Metric                         | Meaning                                                          |
+| ------------------------------ | ---------------------------------------------------------------- |
+| Session                        | Codex rolling session window, when reported                      |
+| Weekly                         | Codex weekly window                                              |
+| Spark                          | Spark session window, when reported                              |
+| Spark Weekly                   | Spark weekly window, when reported                               |
+| Rate Limit Resets              | Available reset credits, with their expiry; usable from the card |
+| Today, Yesterday, Last 30 Days | Token counts and cost for the upstream accounts                  |
+| Model breakdown                | Token counts and cost per model and account                      |
 
-A Claude upstream shows Session, Weekly, the Sonnet and Fable limits, and read-only Rate Limit Resets instead of the Codex rows.
+A Claude upstream shows Session, Weekly, the Sonnet and Fable limits, and Rate Limit Resets instead of the Codex rows.
+
+Resets are used through Sub2API's administrator API, which redeems them as the upstream account.
+Sub2API picks the credit itself:
+
+- **Codex** (`POST /api/v1/admin/openai/accounts/:id/reset-quota`): ChatGPT consumes the credit it
+  picks, so the card offers only the earliest-expiring one. Sub2API keeps no idempotency key for
+  this request, so a lost answer is reported as possibly applied rather than retried.
+- **Claude** (`POST /api/v1/admin/accounts/:id/claude/reset-credits/redeem`, added to Sub2API
+  in late September 2026): Sub2API redeems the grant Claude names next, so the card offers the
+  credits Sub2API marks redeemable. Each claim carries an `Idempotency-Key`; a retry replays the
+  first outcome. A Sub2API without this endpoint shows its credits without offering them.
+
+Before either request, OpenQuota reads the credits again and sends nothing if the chosen one is no
+longer the one Sub2API would use.
 
 An Antigravity upstream shows the same pools as the [Antigravity](antigravity.md) provider, read
 from Sub2API's `antigravity_quota_groups`:
 
-| Metric        | Meaning                                        |
-| ------------- | ---------------------------------------------- |
-| Session       | Gemini models' five-hour window                |
-| Weekly        | Gemini models' weekly window                   |
-| Claude        | Claude and GPT-OSS models' five-hour window    |
-| Claude Weekly | Claude and GPT-OSS models' weekly window       |
+| Metric        | Meaning                                     |
+| ------------- | ------------------------------------------- |
+| Session       | Gemini models' five-hour window             |
+| Weekly        | Gemini models' weekly window                |
+| Claude        | Claude and GPT-OSS models' five-hour window |
+| Claude Weekly | Claude and GPT-OSS models' weekly window    |
 
 Instances older than Sub2API 0.2.20 report only each model's window; the most used Gemini model
 then stands for Session and the most used Claude or GPT-OSS model for Claude, without weekly rows.

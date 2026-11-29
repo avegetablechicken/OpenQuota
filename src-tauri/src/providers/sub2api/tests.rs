@@ -22,7 +22,10 @@ use crate::providers::{
     codex::{client::UsageResponse, mapper::map_usage},
     UsageProvider,
 };
-use crate::{models::ProviderSnapshot, storage::Storage};
+use crate::{
+    models::{ProviderSnapshot, ResetClaimOutcome, ResetCreditKind},
+    storage::Storage,
+};
 
 const QUOTA_DATA: &str = r#"{
   "user_id":"user-redacted",
@@ -2075,10 +2078,11 @@ fn claude_refresh_combines_quota_with_standard_cost_summary() {
     assert_eq!(snapshot.value_metrics[0].id, "sub2apiRateLimitResets");
     assert_eq!(snapshot.value_metrics[0].values[0].number, 2.0);
     assert_eq!(snapshot.value_metrics[0].expiries_at.len(), 2);
+    // Sub2API redeems the grant it says is usable.
     assert!(snapshot.value_metrics[0]
         .reset_credits
         .iter()
-        .all(|credit| !credit.redeemable));
+        .all(|credit| credit.redeemable));
     let history = snapshot.usage_histories.account.unwrap();
     assert_eq!(history.daily.len(), 2);
     assert_eq!(history.last_30_days.unwrap().tokens, 3500);
@@ -2149,7 +2153,7 @@ fn dedicated_claude_reset_status_overrides_embedded_usage_but_errors_allow_fallb
     ] {
         let now = Utc::now();
         let mut usage: serde_json::Value = serde_json::from_str(CLAUDE_USAGE_DATA).unwrap();
-        usage["cedar_ember"] = serde_json::json!({"eligible":true,"grants":[{"id":"grant","resets_left":2,"ends_at":"2099-12-10T22:00:00Z","clears":["five_hour","seven_day"]}]});
+        usage["cedar_ember"] = serde_json::json!({"eligible":true,"next_grant_id":"grant","grants":[{"id":"grant","resets_left":2,"usable_now":true,"ends_at":"2099-12-10T22:00:00Z","clears":["five_hour","seven_day"]}]});
         let (base_url, _requests, worker) = serve_sequence_with_status(vec![
             (
                 200,
@@ -2177,12 +2181,127 @@ fn dedicated_claude_reset_status_overrides_embedded_usage_but_errors_allow_fallb
         if expected > 0 {
             assert_eq!(snapshot.value_metrics[0].id, "sub2apiRateLimitResets");
             assert_eq!(snapshot.value_metrics[0].values[0].number, 2.0);
+            // A Sub2API without the dedicated answer cannot redeem either.
             assert!(snapshot.value_metrics[0]
                 .reset_credits
                 .iter()
                 .all(|credit| !credit.redeemable));
         }
     }
+}
+
+const LOGIN: &str = r#"{"code":0,"data":{"access_token":"admin-jwt","expires_in":3600}}"#;
+
+fn claim_provider() -> (Sub2ApiProvider, tempfile::TempDir) {
+    let directory = tempdir().unwrap();
+    let provider = Sub2ApiProvider::new(
+        "sub2api".into(),
+        "Sub2API".into(),
+        directory.path().join("configured"),
+        false,
+    );
+    (provider, directory)
+}
+
+fn request_lines(requests: &mpsc::Receiver<String>) -> Vec<String> {
+    requests
+        .try_iter()
+        .map(|request| request.lines().next().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_codex_reset_is_claimed_only_while_it_is_the_earliest_credit() {
+    let earliest = Utc.with_ymd_and_hms(2026, 9, 21, 0, 19, 21).unwrap()
+        + chrono::Duration::microseconds(387_776);
+    let (base_url, requests, worker) = serve_sequence(vec![
+        LOGIN.into(),
+        format!(r#"{{"code":0,"data":{QUOTA_DATA}}}"#),
+        r#"{"code":0,"data":{"code":"reset","windows_reset":2}}"#.into(),
+    ]);
+    let (provider, _directory) = claim_provider();
+    let config = admin_config(base_url, super::Sub2ApiUpstream::Codex);
+
+    let outcome = provider.claim_reset_credit_with(&config, "1", Some(earliest), None, "request-1");
+    worker.join().unwrap();
+    assert_eq!(outcome, ResetClaimOutcome::Success);
+    let lines = request_lines(&requests);
+    assert!(lines[1].starts_with("GET /api/v1/admin/openai/accounts/1/quota "));
+    assert!(lines[2].starts_with("POST /api/v1/admin/openai/accounts/1/reset-quota "));
+
+    // A credit that is not the earliest is never sent: ChatGPT would consume another.
+    let (base_url, requests, worker) = serve_sequence(vec![
+        LOGIN.into(),
+        format!(r#"{{"code":0,"data":{QUOTA_DATA}}}"#),
+    ]);
+    let (provider, _directory) = claim_provider();
+    let config = admin_config(base_url, super::Sub2ApiUpstream::Codex);
+    let later = earliest + chrono::Duration::days(3);
+    let outcome = provider.claim_reset_credit_with(&config, "1", Some(later), None, "request-2");
+    worker.join().unwrap();
+    assert_eq!(outcome, ResetClaimOutcome::NoCredit);
+    assert_eq!(request_lines(&requests).len(), 2);
+}
+
+#[test]
+fn a_lost_codex_reset_answer_is_uncertain() {
+    let earliest = Utc.with_ymd_and_hms(2026, 9, 21, 0, 19, 21).unwrap()
+        + chrono::Duration::microseconds(387_776);
+    let (base_url, _requests, worker) = serve_sequence(vec![
+        LOGIN.into(),
+        format!(r#"{{"code":0,"data":{QUOTA_DATA}}}"#),
+        "not json".into(),
+    ]);
+    let (provider, _directory) = claim_provider();
+    let config = admin_config(base_url, super::Sub2ApiUpstream::Codex);
+    let outcome = provider.claim_reset_credit_with(&config, "1", Some(earliest), None, "request-1");
+    worker.join().unwrap();
+    assert_eq!(outcome, ResetClaimOutcome::Uncertain);
+}
+
+#[test]
+fn a_claude_reset_is_redeemed_once_under_the_claims_idempotency_key() {
+    let credits = r#"{"code":0,"data":{"eligible":true,"available_count":2,"credits":[
+        {"label":"Fable reset","resets_left":1,"expires_at":"2099-11-17T07:59:00Z","clears":["five_hour","seven_day_overage_included"],"redeemable":false},
+        {"label":"Full reset","resets_left":1,"expires_at":"2099-12-10T22:00:00Z","clears":["five_hour","seven_day"],"redeemable":true}]}}"#;
+    let full = Utc.with_ymd_and_hms(2099, 12, 10, 22, 0, 0).unwrap();
+    let (base_url, requests, worker) = serve_sequence(vec![
+        LOGIN.into(),
+        credits.into(),
+        r#"{"code":0,"data":{"outcome":"reset","cleared":["five_hour"],"replayed":false}}"#.into(),
+    ]);
+    let (provider, _directory) = claim_provider();
+    let config = admin_config(base_url, super::Sub2ApiUpstream::Claude);
+    let outcome = provider.claim_reset_credit_with(
+        &config,
+        "7",
+        Some(full),
+        Some(ResetCreditKind::Full),
+        "request-1",
+    );
+    worker.join().unwrap();
+    assert_eq!(outcome, ResetClaimOutcome::Success);
+    let redeem = requests.try_iter().nth(2).unwrap();
+    assert!(redeem.starts_with("POST /api/v1/admin/accounts/7/claude/reset-credits/redeem "));
+    assert!(redeem
+        .to_ascii_lowercase()
+        .contains("idempotency-key: request-1"));
+
+    // A credit Sub2API would not redeem now is never sent.
+    let fable = Utc.with_ymd_and_hms(2099, 11, 17, 7, 59, 0).unwrap();
+    let (base_url, requests, worker) = serve_sequence(vec![LOGIN.into(), credits.into()]);
+    let (provider, _directory) = claim_provider();
+    let config = admin_config(base_url, super::Sub2ApiUpstream::Claude);
+    let outcome = provider.claim_reset_credit_with(
+        &config,
+        "7",
+        Some(fable),
+        Some(ResetCreditKind::Fable),
+        "request-2",
+    );
+    worker.join().unwrap();
+    assert_eq!(outcome, ResetClaimOutcome::NoCredit);
+    assert_eq!(request_lines(&requests).len(), 2);
 }
 
 #[test]

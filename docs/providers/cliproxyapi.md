@@ -53,21 +53,23 @@ provider. It then reads each credential's usage by asking CLIProxyAPI to send th
 CLIProxyAPI inserts the credential's token and sends the request. OpenQuota reads the answer with
 the same parser as the official provider:
 
-| Card        | Request sent through CLIProxyAPI                                                   | Shown as                                                          |
-| ----------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Codex       | ChatGPT's usage and reset-credit requests                                          | Session, Weekly, Spark, Spark Weekly, read-only Rate Limit Resets |
-| Claude      | Claude Code's usage request, with Claude Code's older agent only when rate limited | Session, Weekly, Sonnet, Fable, read-only Rate Limit Resets       |
-| Antigravity | Cloud Code's quota summary, model, project and plan requests                       | Session, Weekly (the Gemini pool), Claude, Claude Weekly          |
-| Grok        | Grok Build's billing and settings requests                                         | Weekly                                                            |
+| Card        | Request sent through CLIProxyAPI                                                   | Shown as                                                 |
+| ----------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Codex       | ChatGPT's usage and reset-credit requests                                          | Session, Weekly, Spark, Spark Weekly, Rate Limit Resets  |
+| Claude      | Claude Code's usage request, with Claude Code's older agent only when rate limited | Session, Weekly, Sonnet, Fable, Rate Limit Resets        |
+| Antigravity | Cloud Code's quota summary, model, project and plan requests                       | Session, Weekly (the Gemini pool), Claude, Claude Weekly |
+| Grok        | Grok Build's billing and settings requests                                         | Weekly                                                   |
 
 The requests go to the official endpoints, never to a local override of an official base URL. The
 official reading's other steps run too: Codex's second read to confirm an unused Plus window,
 Claude's server clock offset, and Antigravity's project and model discovery. Up to four
 credentials are read at once.
 
-Rate limit resets are read-only. OpenQuota does not claim a reset for an account it does not sign
-in to. The CLIProxyAPI card shows no token history, because the management API does not report
-usage per credential.
+Rate limit resets are used the way the official Codex and Claude cards use them, with the
+official requests sent through `api-call` as the credential: Codex's consume request names the
+chosen credit, and Claude's redeem request names the grant matched in its reset status. Both carry
+the claim's request id, so a retry uses the same credit or none. The CLIProxyAPI card shows no
+token history, because the management API does not report usage per credential.
 
 ## Account states
 

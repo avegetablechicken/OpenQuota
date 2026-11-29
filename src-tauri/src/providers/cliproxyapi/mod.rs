@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 
 use crate::models::{
     AccountSnapshot, ProviderDefinition, ProviderNotice, ProviderNoticeTone, ProviderSnapshot,
-    UsageHistories, UsageHistory,
+    ResetClaimOutcome, ResetCreditKind, UsageHistories, UsageHistory,
 };
 use crate::providers::{
     antigravity, claude, codex, grok,
@@ -243,6 +243,7 @@ pub struct CliProxyApiProvider {
     /// Each credential's last successful reading, by account id, with the server generation it
     /// was read in. A failed reading keeps it on the card.
     last_readings: Mutex<HashMap<String, (u64, ProviderSnapshot)>>,
+    codex_claims: codex::relayed::RelayedResetClaims,
 }
 
 impl CliProxyApiProvider {
@@ -368,6 +369,50 @@ impl CliProxyApiProvider {
         }
     }
 
+    /// Claims a reset credit of the credential whose card is `account`, sent through CLIProxyAPI
+    /// as the upstream's official provider sends its own claims.
+    fn claim_reset_credit(
+        &self,
+        account: &str,
+        expiry: Option<DateTime<Utc>>,
+        kind: Option<ResetCreditKind>,
+        redeem_request_id: &str,
+    ) -> ResetClaimOutcome {
+        let Ok(Some(stored)) = self.server.load() else {
+            return ResetClaimOutcome::Failed;
+        };
+        let Ok(client) = self.server.client(&stored) else {
+            return ResetClaimOutcome::Failed;
+        };
+        let Ok(credentials) = client.credentials(self.upstream) else {
+            return ResetClaimOutcome::Failed;
+        };
+        let Some(credential) = credentials
+            .iter()
+            .find(|credential| account_id(&credential.auth_index) == account)
+        else {
+            crate::app_error!(
+                "provider:cliproxyapi",
+                "reset claim credential is no longer listed"
+            );
+            return ResetClaimOutcome::Failed;
+        };
+        let send = |request: &UpstreamRequest| client.relay(&credential.auth_index, request);
+        match (self.upstream, expiry) {
+            (Upstream::Codex, Some(expiry)) => self.codex_claims.claim(
+                &send,
+                account,
+                credential.chatgpt_account_id.as_deref(),
+                expiry,
+                redeem_request_id,
+            ),
+            (Upstream::Claude, _) => {
+                claude::relayed::claim_reset(&send, expiry, kind, redeem_request_id)
+            }
+            _ => ResetClaimOutcome::Failed,
+        }
+    }
+
     fn reading_snapshot(
         &self,
         reading: Reading,
@@ -375,10 +420,10 @@ impl CliProxyApiProvider {
         now: DateTime<Utc>,
     ) -> ProviderSnapshot {
         let mut value_metrics = reading.value_metrics;
-        // Reset credits are read-only: an account kept by CLIProxyAPI is not claimed from here.
+        // Reset credits are claimed through CLIProxyAPI as the official provider claims them.
         match self.upstream {
-            Upstream::Codex => upstream_accounts::read_only_codex_resets(&mut value_metrics),
-            Upstream::Claude => upstream_accounts::read_only_claude_resets(&mut value_metrics),
+            Upstream::Codex => upstream_accounts::upstream_codex_resets(&mut value_metrics),
+            Upstream::Claude => upstream_accounts::upstream_claude_resets(&mut value_metrics),
             Upstream::Antigravity | Upstream::Grok => value_metrics.clear(),
         }
         ProviderSnapshot {
@@ -506,6 +551,7 @@ impl CliProxyApiProviders {
                         provider_id: provider_id(server.number, upstream),
                         display_name: display_name(server.number, upstream),
                         last_readings: Mutex::new(HashMap::new()),
+                        codex_claims: Default::default(),
                     })
                 })
             })
@@ -577,6 +623,26 @@ impl CliProxyApiProviders {
         server.delete()?;
         self.forget_readings(server.number);
         Ok(CliProxyApiConfigState::default())
+    }
+
+    /// Claims a reset credit on the card `provider_id`; see
+    /// [`CliProxyApiProvider::claim_reset_credit`].
+    pub fn claim_reset_credit(
+        &self,
+        provider_id: &str,
+        account: &str,
+        expiry: Option<DateTime<Utc>>,
+        kind: Option<ResetCreditKind>,
+        redeem_request_id: &str,
+    ) -> ResetClaimOutcome {
+        match self
+            .providers
+            .iter()
+            .find(|provider| provider.provider_id == provider_id)
+        {
+            Some(provider) => provider.claim_reset_credit(account, expiry, kind, redeem_request_id),
+            None => ResetClaimOutcome::Failed,
+        }
     }
 
     fn forget_readings(&self, server: usize) {

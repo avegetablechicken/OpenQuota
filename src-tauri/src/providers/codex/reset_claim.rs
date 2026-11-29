@@ -175,7 +175,7 @@ fn owner_indexes(
     Some(indexes)
 }
 
-fn credit_id_for_expiry(body: &Value, expiry: DateTime<Utc>) -> Option<String> {
+pub(crate) fn credit_id_for_expiry(body: &Value, expiry: DateTime<Utc>) -> Option<String> {
     body.get("credits")?.as_array()?.iter().find_map(|credit| {
         if credit
             .get("status")
@@ -204,7 +204,7 @@ fn parse_expiry(value: &Value) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis((seconds * 1_000.0).round() as i64)
 }
 
-fn outcome_from_consume(status: StatusCode, body: &Value) -> ResetClaimOutcome {
+pub(crate) fn outcome_from_consume(status: StatusCode, body: &Value) -> ResetClaimOutcome {
     if !status.is_success() {
         return ResetClaimOutcome::Failed;
     }

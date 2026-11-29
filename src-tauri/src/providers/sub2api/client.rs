@@ -337,6 +337,90 @@ impl Sub2ApiClient {
             .ok_or(Sub2ApiError::InvalidResponse)
     }
 
+    /// Asks Sub2API to consume one of the Codex account's reset credits. Sub2API names no credit
+    /// and keeps no idempotency key, so ChatGPT picks the credit and a lost answer may have
+    /// consumed one.
+    pub(super) fn reset_codex_quota(
+        &self,
+        token: &str,
+        account_id: i64,
+    ) -> Result<Value, Sub2ApiError> {
+        let account_id = account_id.to_string();
+        self.admin_action(
+            "codex reset quota",
+            &[
+                "api",
+                "v1",
+                "admin",
+                "openai",
+                "accounts",
+                &account_id,
+                "reset-quota",
+            ],
+            token,
+            None,
+        )
+    }
+
+    /// Asks Sub2API to redeem the Claude account's next banked reset. `idempotency_key` names the
+    /// claim: Sub2API answers a repeat with the first outcome.
+    pub(super) fn redeem_claude_reset_credit(
+        &self,
+        token: &str,
+        account_id: i64,
+        idempotency_key: &str,
+    ) -> Result<Value, Sub2ApiError> {
+        let account_id = account_id.to_string();
+        self.admin_action(
+            "claude reset redeem",
+            &[
+                "api",
+                "v1",
+                "admin",
+                "accounts",
+                &account_id,
+                "claude",
+                "reset-credits",
+                "redeem",
+            ],
+            token,
+            Some(idempotency_key),
+        )
+    }
+
+    /// Posts an administrator action without a body and returns its answer's data.
+    fn admin_action(
+        &self,
+        stage: &str,
+        segments: &[&str],
+        token: &str,
+        idempotency_key: Option<&str>,
+    ) -> Result<Value, Sub2ApiError> {
+        let mut request = self
+            .client
+            .post(self.endpoint(segments)?)
+            .bearer_auth(token)
+            .header("Accept", "application/json");
+        if let Some(key) = idempotency_key {
+            request = request.header("Idempotency-Key", key);
+        }
+        let response = request
+            .send()
+            .map_err(|error| transport_error(stage, &error))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(classify_status(status));
+        }
+        let envelope: Envelope<Value> = decode_response(stage, response)?;
+        if envelope.code != 0 {
+            return Err(Sub2ApiError::InvalidResponse);
+        }
+        envelope
+            .data
+            .filter(Value::is_object)
+            .ok_or(Sub2ApiError::InvalidResponse)
+    }
+
     pub(super) fn stats(&self, token: &str, account_id: i64) -> Result<AccountStats, Sub2ApiError> {
         let account_id = account_id.to_string();
         let mut url = self.endpoint(&["api", "v1", "admin", "accounts", &account_id, "stats"])?;

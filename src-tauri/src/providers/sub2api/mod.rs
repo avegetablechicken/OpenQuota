@@ -1,6 +1,7 @@
 mod client;
 mod config;
 mod reported;
+mod reset_claim;
 mod subscription;
 mod template;
 mod upstream_quota;
@@ -60,7 +61,7 @@ use super::{
     codex::{client::UsageResponse, mapper::map_usage},
     credential_store::{delete_owned_password, read_owned_password, write_owned_password},
     upstream_accounts::{
-        self, normalize_refreshed_quotas, read_only_claude_resets, read_only_codex_resets,
+        self, normalize_refreshed_quotas, upstream_claude_resets, upstream_codex_resets,
     },
     CacheIdentity, ProviderError, UsageProvider,
 };
@@ -341,7 +342,7 @@ impl Sub2ApiProvider {
                 };
                 let mut mapped =
                     map_usage(&response, None, now).map_err(|_| Sub2ApiError::InvalidResponse)?;
-                read_only_codex_resets(&mut mapped.value_metrics);
+                upstream_codex_resets(&mut mapped.value_metrics);
                 (mapped.plan, mapped.quotas, mapped.value_metrics)
             }
             Sub2ApiUpstream::Claude => {
@@ -358,10 +359,17 @@ impl Sub2ApiProvider {
                         }
                     }
                     Err(Sub2ApiError::Authentication) => return Err(Sub2ApiError::Authentication),
-                    // Without the dedicated answer, the usage's own credits stay read-only.
-                    Err(_) => {}
+                    // Without the dedicated answer, as from a Sub2API that cannot redeem
+                    // either, the usage's own credits are shown but not offered.
+                    Err(_) => {
+                        for metric in &mut mapped.value_metrics {
+                            for credit in &mut metric.reset_credits {
+                                credit.redeemable = false;
+                            }
+                        }
+                    }
                 }
-                read_only_claude_resets(&mut mapped.value_metrics);
+                upstream_claude_resets(&mut mapped.value_metrics);
                 (mapped.plan, mapped.quotas, mapped.value_metrics)
             }
             Sub2ApiUpstream::Antigravity | Sub2ApiUpstream::Grok => {

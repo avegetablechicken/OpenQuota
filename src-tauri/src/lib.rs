@@ -438,6 +438,7 @@ pub fn run() {
             commands::usage::refresh_provider_usage,
             commands::usage::claim_codex_reset_credit,
             commands::usage::claim_claude_reset_credit,
+            commands::usage::claim_upstream_reset_credit,
             commands::settings::get_app_settings,
             commands::settings::save_app_settings,
             commands::settings::reset_customization,

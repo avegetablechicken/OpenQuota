@@ -32,7 +32,7 @@ struct MatchedGrant {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum GrantSelection {
+pub(crate) enum GrantSelection {
     Matched(String),
     NotLimited,
     Cooldown,
@@ -250,7 +250,7 @@ impl ClaudeResetClaimService {
     }
 }
 
-fn is_valid_request_id(id: &str) -> bool {
+pub(crate) fn is_valid_request_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -258,7 +258,7 @@ fn is_valid_request_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-fn extract_organization_uuid(profile: &Value) -> Option<String> {
+pub(crate) fn extract_organization_uuid(profile: &Value) -> Option<String> {
     let raw = profile.pointer("/organization/uuid")?.as_str()?.trim();
     is_valid_uuid(raw).then(|| raw.to_ascii_lowercase())
 }
@@ -281,7 +281,7 @@ fn is_valid_uuid(value: &str) -> bool {
     !value.bytes().all(|byte| byte == b'0' || byte == b'-')
 }
 
-fn select_grant(
+pub(crate) fn select_grant(
     body: &Value,
     expiry: Option<DateTime<Utc>>,
     kind: Option<ResetCreditKind>,
@@ -419,7 +419,7 @@ fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
 
 /// Maps Anthropic's `/api/organizations/{org}/reset_rate_limits` response to an outcome and
 /// whether the server outcome is uncertain (and must block retries with the same request ID).
-fn outcome_from_redeem(status: StatusCode, body: &Value) -> (ResetClaimOutcome, bool) {
+pub(crate) fn outcome_from_redeem(status: StatusCode, body: &Value) -> (ResetClaimOutcome, bool) {
     if !status.is_success() {
         return (ResetClaimOutcome::Uncertain, true);
     }
