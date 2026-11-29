@@ -1,7 +1,9 @@
 pub mod antigravity;
 pub mod api_key;
 pub mod claude;
+pub mod cliproxyapi;
 pub mod codex;
+pub(crate) mod connections;
 pub mod copilot;
 pub mod credential_store;
 pub mod cursor;

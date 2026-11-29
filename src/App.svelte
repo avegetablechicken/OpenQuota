@@ -53,8 +53,15 @@
   import { desktopPlatform, shortcutLabels } from './lib/platform';
   import { withProviderName } from './lib/providerNames';
   import {
+    cliProxyApiServerName,
+    cliProxyApiServerScreen,
+    connectionAccountName,
+    parseCliProxyApiId,
+    parseCliProxyApiServerScreen,
+  } from './lib/cliProxyApi';
+  import CliProxyApiServerDetail from './lib/CliProxyApiServerDetail.svelte';
+  import {
     isSub2ApiSubscription,
-    sub2ApiUpstreamAccountName,
     sub2ApiUpstreams,
     sub2ApiSnapshotContext,
     syncSub2ApiTracks,
@@ -190,7 +197,9 @@
     void quitApplication();
   }
   function screenRank(value: Screen) {
-    if (value.startsWith('provider:')) return 2;
+    // A CLIProxyAPI card opens from its server's screen, one level further in.
+    if (value.startsWith('provider:') && parseCliProxyApiId(value.slice(9))) return 3;
+    if (value.startsWith('provider:') || parseCliProxyApiServerScreen(value)) return 2;
     return value === 'dashboard' ? 0 : 1;
   }
   function navigate(next: Screen) {
@@ -207,7 +216,10 @@
     document.querySelector<HTMLButtonElement>('.screen-header button[aria-label="Back"]')?.focus();
   }
   function back() {
-    if (screen.startsWith('provider:')) navigate('customize');
+    const card = screen.startsWith('provider:') ? parseCliProxyApiId(screen.slice(9)) : null;
+    if (card) navigate(cliProxyApiServerScreen(card.server));
+    else if (screen.startsWith('provider:') || parseCliProxyApiServerScreen(screen))
+      navigate('customize');
     else if (screen !== 'dashboard') navigate('dashboard');
     else closeMainWindow();
   }
@@ -490,7 +502,7 @@
         ? accounts.flatMap((upstream) => [
             {
               kind: 'account' as const,
-              label: sub2ApiUpstreamAccountName(upstream.name),
+              label: connectionAccountName(upstream.name),
               plan: upstream.snapshot.plan,
             },
             ...buildRows(upstream.snapshot, upstream.id),
@@ -502,7 +514,7 @@
         upstreamProviderId: provider.upstreamProviderId ?? parentSnapshot?.upstreamProviderId,
         providerNames: current.settings.providerNames,
         plan: account
-          ? [sub2ApiUpstreamAccountName(account.name), provider.plan].filter(Boolean).join(' · ')
+          ? [connectionAccountName(account.name), provider.plan].filter(Boolean).join(' · ')
           : accounts
             ? null
             : provider.plan,
@@ -549,6 +561,8 @@
         $sub2ApiUpstreams[id],
       );
     }
+    const server = parseCliProxyApiServerScreen(screen);
+    if (server) return cliProxyApiServerName(server);
     return screen === 'settings' ? 'Settings' : 'Customize';
   }
   async function openAbout() {
@@ -1120,10 +1134,25 @@
                 {catalog}
                 metricPolicies={settingsState.metricPolicies}
                 onOpen={(id) => void openProviderCustomization(id)}
+                onOpenServer={(server) => navigate(cliProxyApiServerScreen(server))}
                 onChange={saveCustomization}
                 onReorderStart={beginCustomizationGesture}
                 onReorderEnd={endCustomizationGesture}
                 onSettings={() => navigate('settings')}
+                {reducedMotion}
+              />
+            {:else if parseCliProxyApiServerScreen(screen)}
+              <CliProxyApiServerDetail
+                settings={settingsState.settings}
+                server={parseCliProxyApiServerScreen(screen) ?? 1}
+                onOpen={(id) => void openProviderCustomization(id)}
+                onChange={saveCustomization}
+                onNameChange={saveSettings}
+                onRemoved={(warning) => {
+                  navigate('customize');
+                  if (warning) settingsError = warning;
+                }}
+                onContentMorph={beginContentMorph}
                 {reducedMotion}
               />
             {:else if screen.startsWith('provider:')}

@@ -54,11 +54,12 @@ use crate::{
     pricing::PricingStore,
     providers::{
         antigravity::AntigravityProvider, claude::reset_claim::ClaudeResetClaimService,
-        claude::ClaudeProvider, codex::reset_claim::CodexResetClaimService, codex::CodexProvider,
-        copilot::CopilotProvider, cursor::CursorProvider, detect_local_credentials,
-        devin::DevinProvider, grok::GrokProvider, kimi::KimiProvider, minimax::MiniMaxProvider,
-        opencode::OpenCodeProvider, openrouter::OpenRouterProvider, sub2api::Sub2ApiProviders,
-        zai::ZaiProvider, ProviderRegistry, UsageProvider,
+        claude::ClaudeProvider, cliproxyapi::CliProxyApiProviders,
+        codex::reset_claim::CodexResetClaimService, codex::CodexProvider, copilot::CopilotProvider,
+        cursor::CursorProvider, detect_local_credentials, devin::DevinProvider, grok::GrokProvider,
+        kimi::KimiProvider, minimax::MiniMaxProvider, opencode::OpenCodeProvider,
+        openrouter::OpenRouterProvider, sub2api::Sub2ApiProviders, zai::ZaiProvider,
+        ProviderRegistry, UsageProvider,
     },
     storage::Storage,
     window::{handle_window_event, toggle_main_window, PanelResizeSession, MAIN_WINDOW},
@@ -281,6 +282,9 @@ pub fn run() {
                 app_data_dir.join("sub2api-connections"),
                 storage.clone(),
             ));
+            let cliproxyapi = Arc::new(CliProxyApiProviders::new(
+                app_data_dir.join("cliproxyapi-servers"),
+            ));
             let mut providers = vec![
                 Arc::new(ClaudeProvider::new(storage.clone(), pricing.clone())?)
                     as Arc<dyn UsageProvider>,
@@ -306,6 +310,7 @@ pub fn run() {
                     as Arc<dyn UsageProvider>,
             ];
             providers.extend(sub2api.runtimes());
+            providers.extend(cliproxyapi.runtimes());
             let registry = Arc::new(ProviderRegistry::new(providers)?);
             let (settings_service, credential_detection_plan) =
                 SettingsService::new_deferred(storage.clone(), registry.clone())?;
@@ -329,6 +334,7 @@ pub fn run() {
             app.manage(settings.clone());
             app.manage(notifications.clone());
             app.manage(sub2api);
+            app.manage(cliproxyapi);
             app.manage(Arc::new(CodexResetClaimService::new()?));
             app.manage(Arc::new(ClaudeResetClaimService::new()?));
 
@@ -425,6 +431,9 @@ pub fn run() {
             commands::provider::save_sub2api_config,
             commands::provider::clear_sub2api_config,
             commands::provider::delete_sub2api_config,
+            commands::provider::get_cliproxyapi_config_state,
+            commands::provider::save_cliproxyapi_config,
+            commands::provider::delete_cliproxyapi_config,
             commands::usage::refresh_usage,
             commands::usage::refresh_provider_usage,
             commands::usage::claim_codex_reset_credit,

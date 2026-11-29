@@ -5,6 +5,7 @@ pub mod config;
 pub(crate) mod local_usage;
 mod mapper;
 mod refresh_lock;
+pub(crate) mod relayed;
 pub mod reset_claim;
 
 pub(crate) use mapper::{map_sub2api_claude_reset_credits, map_sub2api_usage_at};

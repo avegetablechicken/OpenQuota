@@ -96,6 +96,35 @@ where
     S: FnOnce() -> Result<T, String> + Send + 'static,
     P: FnOnce(&T, &AppSettings) -> SettingsChange + Send,
 {
+    let mut plan = Some(plan);
+    commit_many(
+        app,
+        &[provider_id.to_owned()],
+        policy,
+        store,
+        move |value, settings, _| match plan.take() {
+            Some(plan) => plan(value, settings),
+            None => unreachable!("one provider is planned once"),
+        },
+    )
+    .await
+}
+
+/// [`commit`] for one credential that several providers share, such as a server whose every
+/// upstream has a card: one store step, then each provider's settings, cached usage and refresh.
+pub(crate) async fn commit_many<A, T, S, P>(
+    app: &Arc<A>,
+    provider_ids: &[String],
+    policy: Policy,
+    store: S,
+    mut plan: P,
+) -> Result<Committed<T>, String>
+where
+    A: CredentialApp,
+    T: Send + 'static,
+    S: FnOnce() -> Result<T, String> + Send + 'static,
+    P: FnMut(&T, &AppSettings, &str) -> SettingsChange + Send,
+{
     let settings = app.settings();
     let credential_guard = settings.lock_credential_mutation().await;
     settings.record_provider_credential_mutation();
@@ -104,46 +133,53 @@ where
         .map_err(|_| policy.store_failure.to_owned())??;
 
     let command_guard = settings.lock_command_mutation().await;
-    let change = plan(&value, &settings.get());
     let mut completed = true;
-    if let Err(error) = change_settings(app.as_ref(), provider_id, change).await {
-        crate::app_warn!(
-            "auth",
-            "provider state after {} could not be reconciled for {provider_id}: {error}",
-            policy.action
-        );
-        completed = false;
-    }
-    if policy.clear_cached_usage {
-        match app.clear_cached_usage(provider_id) {
-            Ok(()) => app.usage_changed(),
-            Err(error) => {
-                crate::app_warn!(
-                    "auth",
-                    "cached usage after {} could not be cleared for {provider_id}: {error}",
-                    policy.action
-                );
-                completed = false;
+    for provider_id in provider_ids {
+        let change = plan(&value, &settings.get(), provider_id);
+        if let Err(error) = change_settings(app.as_ref(), provider_id, change).await {
+            crate::app_warn!(
+                "auth",
+                "provider state after {} could not be reconciled for {provider_id}: {error}",
+                policy.action
+            );
+            completed = false;
+        }
+        if policy.clear_cached_usage {
+            match app.clear_cached_usage(provider_id) {
+                Ok(()) => app.usage_changed(),
+                Err(error) => {
+                    crate::app_warn!(
+                        "auth",
+                        "cached usage after {} could not be cleared for {provider_id}: {error}",
+                        policy.action
+                    );
+                    completed = false;
+                }
             }
         }
     }
-    let enabled = settings
-        .get()
-        .providers
+    let current = settings.get();
+    let enabled: Vec<String> = provider_ids
         .iter()
-        .any(|provider| provider.id == provider_id && provider.enabled);
+        .filter(|provider_id| {
+            current
+                .providers
+                .iter()
+                .any(|provider| &provider.id == *provider_id && provider.enabled)
+        })
+        .cloned()
+        .collect();
     drop(command_guard);
     drop(credential_guard);
 
     let mut background = None;
-    match (enabled, policy.timing) {
-        (false, _) => app.finish(),
-        (true, Timing::Wait) => refresh(app.as_ref(), provider_id).await,
-        (true, Timing::Background) => {
+    match (enabled.is_empty(), policy.timing) {
+        (true, _) => app.finish(),
+        (false, Timing::Wait) => refresh(app.as_ref(), &enabled).await,
+        (false, Timing::Background) => {
             let app = app.clone();
-            let provider_id = provider_id.to_owned();
             background = Some(tauri::async_runtime::spawn(async move {
-                refresh(app.as_ref(), &provider_id).await;
+                refresh(app.as_ref(), &enabled).await;
             }));
         }
     }
@@ -199,8 +235,10 @@ async fn change_settings(
     Ok(())
 }
 
-async fn refresh(app: &impl CredentialApp, provider_id: &str) {
-    app.refresh(provider_id).await;
+async fn refresh(app: &impl CredentialApp, provider_ids: &[String]) {
+    for provider_id in provider_ids {
+        app.refresh(provider_id).await;
+    }
     app.usage_changed();
     app.finish();
 }

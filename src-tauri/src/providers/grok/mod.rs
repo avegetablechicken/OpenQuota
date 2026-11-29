@@ -2,6 +2,7 @@ mod auth;
 mod client;
 pub(crate) mod local_usage;
 mod mapper;
+pub(crate) mod relayed;
 
 use std::{
     path::{Path, PathBuf},

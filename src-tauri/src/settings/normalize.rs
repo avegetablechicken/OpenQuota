@@ -250,7 +250,7 @@ pub(super) fn track_template_defaults(
 ) -> Option<Vec<MetricLayout>> {
     let policy = MetricPolicy::for_provider(registry, provider_id);
     let template =
-        crate::providers::sub2api::metric_template_for_track(provider_id, policy.track()?)?;
+        crate::providers::connections::metric_template_for_track(provider_id, policy.track()?)?;
     let mut metrics = Vec::new();
     Some(apply_metric_template(&mut metrics, &template, &[], &policy))
 }

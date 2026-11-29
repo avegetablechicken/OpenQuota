@@ -14,6 +14,7 @@
   import ProviderProxySection from './ProviderProxySection.svelte';
   import ProviderNameSection from './ProviderNameSection.svelte';
   import Sub2ApiConfigSection from './Sub2ApiConfigSection.svelte';
+  import { isCliProxyApiProvider } from './cliProxyApi';
   import { reorderFlip } from './motion';
   import { pointerReorder } from './pointerReorder';
   import { canRenameProvider } from './providerNames';
@@ -61,6 +62,7 @@
     if (messageTimer) clearTimeout(messageTimer);
   });
   const provider = $derived(settings.providers.find((item) => item.id === providerId));
+
   const metricSupported = (metricId: string) => policyShows(metricPolicy, metricId);
 
   function updateProvider(next: ProviderLayout) {
@@ -250,7 +252,9 @@
         </div>
       </div>
     {/each}
-    {#if catalog.supportsConnectionConfiguration(provider.id)}
+    {#if isCliProxyApiProvider(provider.id)}
+      <!-- The connection and proxy are the server's, on its own screen. -->
+    {:else if catalog.supportsConnectionConfiguration(provider.id)}
       <Sub2ApiConfigSection providerId={provider.id} onRemove={onProviderRemoved}>
         <ProviderProxySection
           {settings}

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 #[cfg(any(target_os = "macos", test))]
 use crate::models::MetricLayout;
 use crate::models::MetricPolicyView;
-use crate::providers::{sub2api, ProviderRegistry};
+use crate::providers::{connections, sub2api, ProviderRegistry};
 
 /// The most Stars a Card can have. Only metrics the Card shows count toward it.
 pub const MAX_STARS: usize = 2;
@@ -104,7 +104,7 @@ impl<'a> MetricPolicy<'a> {
         match self.kind {
             Kind::Plain => true,
             Kind::Connection(track) => {
-                sub2api::track_shows_metric(self.provider_id, metric_id, track)
+                connections::track_shows_metric(self.provider_id, metric_id, track)
             }
         }
     }

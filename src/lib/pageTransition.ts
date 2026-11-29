@@ -6,7 +6,8 @@ interface PageTransitionOptions {
   easing: EasingFunction;
 }
 
-type AppScreen = 'dashboard' | 'customize' | 'settings' | `provider:${string}`;
+type AppScreen =
+  'dashboard' | 'customize' | 'settings' | `provider:${string}` | `cliproxyapi:${number}`;
 
 export function shouldSlideBetweenScreens(from: AppScreen, to: AppScreen) {
   return from !== to;

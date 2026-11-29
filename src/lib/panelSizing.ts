@@ -16,7 +16,7 @@ export function panelTargetHeight(idealHeight: number, workAreaHeight: number) {
 }
 
 export function screenPanelHeight(
-  screen: 'dashboard' | 'customize' | 'settings' | `provider:${string}`,
+  screen: 'dashboard' | 'customize' | 'settings' | `provider:${string}` | `cliproxyapi:${number}`,
   contentTarget: number,
   dashboardHeight: number,
 ) {

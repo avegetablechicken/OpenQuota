@@ -4,6 +4,7 @@ pub mod client;
 pub mod config;
 pub mod local_usage;
 pub mod mapper;
+pub(crate) mod relayed;
 pub mod reset_claim;
 
 use std::{

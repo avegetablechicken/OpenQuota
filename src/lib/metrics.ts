@@ -8,6 +8,7 @@ import type {
   UsageScope,
 } from './types';
 import { sub2ApiDisplayName, sub2ApiPublicName } from './sub2ApiUpstreams';
+import { isCliProxyApiProvider } from './cliProxyApi';
 
 export class ProviderCatalogIndex {
   readonly providers: ProviderDefinition[];
@@ -64,6 +65,8 @@ export class ProviderCatalogIndex {
   ) {
     const customName = providerNames?.[id]?.trim();
     if (customName) return customName;
+    // A CLIProxyAPI card's upstream is part of its id, so its definition names it.
+    if (isCliProxyApiProvider(id)) return this.displayName(id);
     if (this.supportsConnectionConfiguration(id)) return sub2ApiPublicName(upstream);
     return this.displayName(id);
   }

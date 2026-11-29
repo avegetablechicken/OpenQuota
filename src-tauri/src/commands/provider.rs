@@ -12,6 +12,10 @@ use crate::{
     models::{ApiKeyMutationOutcome, ApiKeyStatus, ProviderApiKeyState, ProviderLink},
     pacing::NotificationEvaluator,
     providers::{
+        cliproxyapi::{
+            CliProxyApiConfigInput, CliProxyApiConfigOutcome, CliProxyApiConfigState,
+            CliProxyApiProviders,
+        },
         sub2api::{
             claude_provider_base_url, codex_provider_base_url, metric_template, track_provider_id,
             Sub2ApiConfigInput, Sub2ApiConfigOutcome, Sub2ApiConfigSaveOutcome, Sub2ApiConfigState,
@@ -183,6 +187,20 @@ pub(crate) const DELETE_API_KEY: Policy = Policy {
     action: "API key removal",
     store_failure: "The API key could not be removed.",
     clear_cached_usage: false,
+    timing: Timing::Wait,
+};
+
+pub(crate) const SAVE_CLIPROXYAPI: Policy = Policy {
+    action: "CLIProxyAPI save",
+    store_failure: "The CLIProxyAPI connection could not be saved.",
+    clear_cached_usage: true,
+    timing: Timing::Background,
+};
+
+pub(crate) const DELETE_CLIPROXYAPI: Policy = Policy {
+    action: "CLIProxyAPI removal",
+    store_failure: "The CLIProxyAPI connection could not be removed.",
+    clear_cached_usage: true,
     timing: Timing::Wait,
 };
 
@@ -613,4 +631,112 @@ mod tests {
         assert!(applied.status_uncertain);
         assert!(provider.deleted.load(Ordering::SeqCst));
     }
+}
+
+fn cliproxyapi_outcome(
+    state: CliProxyApiConfigState,
+    completed: bool,
+    action: &str,
+) -> CliProxyApiConfigOutcome {
+    CliProxyApiConfigOutcome {
+        state,
+        warning: (!completed).then(|| {
+            format!(
+                "The CLIProxyAPI connection was {action}, but OpenQuota could not finish updating its cards. Restart OpenQuota or try again."
+            )
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn get_cliproxyapi_config_state(
+    providers: State<'_, Arc<CliProxyApiProviders>>,
+    provider_id: String,
+) -> Result<CliProxyApiConfigState, String> {
+    let providers = providers.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || providers.config_state(&provider_id))
+        .await
+        .map_err(|_| "The CLIProxyAPI connection could not be read.".to_owned())?
+        .map_err(|error| error.to_string())
+}
+
+/// Saves a server's connection once, for every upstream's card: each card is detected, and
+/// enabled on first setup.
+#[tauri::command]
+pub async fn save_cliproxyapi_config(
+    app: AppHandle,
+    providers: State<'_, Arc<CliProxyApiProviders>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    notifications: State<'_, Arc<NotificationEvaluator>>,
+    provider_id: String,
+    config: CliProxyApiConfigInput,
+) -> Result<CliProxyApiConfigOutcome, String> {
+    let providers = providers.inner().clone();
+    let provider_ids = providers
+        .server_provider_ids(&provider_id)
+        .map_err(|error| error.to_string())?;
+    let app = TauriApp::new(app, &service, &settings, &notifications);
+    let committed = credential_change::commit_many(
+        &app,
+        &provider_ids,
+        SAVE_CLIPROXYAPI,
+        move || {
+            providers
+                .save_config(&provider_id, config)
+                .map_err(|error| error.to_string())
+        },
+        |_, current, card| SettingsChange::Reconcile {
+            detected: true,
+            // First setup enables the cards; editing a saved server keeps their toggles.
+            enable: current
+                .providers
+                .iter()
+                .find(|layout| layout.id == card)
+                .is_some_and(|layout| !layout.detected),
+            template: None,
+        },
+    )
+    .await?;
+    crate::app_info!("auth", "CLIProxyAPI connection saved");
+    Ok(cliproxyapi_outcome(
+        committed.value,
+        committed.completed,
+        "saved",
+    ))
+}
+
+/// Removes a server's connection and every upstream's card of it.
+#[tauri::command]
+pub async fn delete_cliproxyapi_config(
+    app: AppHandle,
+    providers: State<'_, Arc<CliProxyApiProviders>>,
+    service: State<'_, Arc<ProviderService>>,
+    settings: State<'_, Arc<SettingsService>>,
+    notifications: State<'_, Arc<NotificationEvaluator>>,
+    provider_id: String,
+) -> Result<CliProxyApiConfigOutcome, String> {
+    let providers = providers.inner().clone();
+    let provider_ids = providers
+        .server_provider_ids(&provider_id)
+        .map_err(|error| error.to_string())?;
+    let app = TauriApp::new(app, &service, &settings, &notifications);
+    let committed = credential_change::commit_many(
+        &app,
+        &provider_ids,
+        DELETE_CLIPROXYAPI,
+        move || {
+            providers
+                .delete_config(&provider_id)
+                .map_err(|error| error.to_string())
+        },
+        |_, _, _| SettingsChange::Remove,
+    )
+    .await?;
+    crate::app_info!("auth", "CLIProxyAPI connection removed");
+    Ok(cliproxyapi_outcome(
+        committed.value,
+        committed.completed,
+        "removed",
+    ))
 }

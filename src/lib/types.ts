@@ -248,6 +248,24 @@ export interface Sub2ApiConfigOutcome extends Sub2ApiConfigState {
 
 export type Sub2ApiUpstream = 'codex' | 'claude' | 'antigravity' | 'grok';
 
+/** A CLIProxyAPI server's connection, shared by every upstream's card. The key never leaves the backend. */
+export interface CliProxyApiConfigState {
+  configured: boolean;
+  /** The server root, as the backend normalizes it. */
+  address: string;
+}
+
+/** A saved or removed server; the warning says its cards could not follow. */
+export interface CliProxyApiConfigOutcome extends CliProxyApiConfigState {
+  warning?: string;
+}
+
+export interface CliProxyApiConfigInput {
+  address: string;
+  /** Blank keeps the saved key for the same server. */
+  managementKey: string;
+}
+
 export interface Sub2ApiConfigInput {
   useProviderKey?: boolean;
   mode: Sub2ApiMode;

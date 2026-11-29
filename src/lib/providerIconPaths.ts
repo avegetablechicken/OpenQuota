@@ -1,5 +1,6 @@
 import antigravity from '../assets/provider-icons/antigravity.svg?raw';
 import claude from '../assets/provider-icons/claude.svg?raw';
+import cliproxyapi from '../assets/provider-icons/cliproxyapi.svg?raw';
 import codex from '../assets/provider-icons/codex.svg?raw';
 import copilot from '../assets/provider-icons/copilot.svg?raw';
 import cursor from '../assets/provider-icons/cursor.svg?raw';
@@ -18,6 +19,7 @@ import type { Sub2ApiSource } from './types';
 const visuals: Record<string, { source: string; color: string | null; outlined?: boolean }> = {
   antigravity: { source: antigravity, color: '#4285F4' },
   claude: { source: claude, color: '#DE7356' },
+  cliproxyapi: { source: cliproxyapi, color: '#9A6B45', outlined: true },
   codex: { source: codex, color: null },
   copilot: { source: copilot, color: null },
   cursor: { source: cursor, color: null },

@@ -3,7 +3,8 @@ import { fitPanelToContent } from './backend';
 import { springMotion } from './motion';
 import { panelTargetHeight, screenPanelHeight, shouldDeferPanelFit } from './panelSizing';
 
-export type AppScreen = 'dashboard' | 'customize' | 'settings' | `provider:${string}`;
+export type AppScreen =
+  'dashboard' | 'customize' | 'settings' | `provider:${string}` | `cliproxyapi:${number}`;
 
 interface WindowControllerOptions {
   screen: () => AppScreen;

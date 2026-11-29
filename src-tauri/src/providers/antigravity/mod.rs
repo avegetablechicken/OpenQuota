@@ -3,6 +3,7 @@ mod client;
 mod discovery;
 pub(crate) mod local_usage;
 mod mapper;
+pub(crate) mod relayed;
 #[cfg(any(target_os = "macos", test))]
 mod security_cli;
 

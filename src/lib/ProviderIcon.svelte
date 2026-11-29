@@ -9,6 +9,7 @@
   import { getContext } from 'svelte';
   import type { ProviderSnapshot } from './types';
   import { sub2ApiUpstreams, sub2ApiSnapshotContext } from './sub2ApiUpstreams';
+  import { parseCliProxyApiId } from './cliProxyApi';
 
   interface Props {
     providerId: string;
@@ -21,8 +22,12 @@
   const snapshotFor = getContext<((id: string) => ProviderSnapshot | null | undefined) | undefined>(
     sub2ApiSnapshotContext,
   );
+  const cliProxyApiCard = $derived(parseCliProxyApiId(providerId));
   const resolvedUpstream = $derived.by(() => {
-    if (family !== 'sub2api' || upstreamProvider === null) return undefined;
+    if (upstreamProvider === null) return undefined;
+    // A CLIProxyAPI card's upstream is part of its id.
+    if (cliProxyApiCard) return cliProxyApiCard.upstream;
+    if (family !== 'sub2api') return undefined;
     const snapshot = snapshotFor?.(providerId);
     // An explicit upstream in the editor previews the draft. Otherwise prefer the
     // latest snapshot, including a neutral icon when discovery is inconclusive.

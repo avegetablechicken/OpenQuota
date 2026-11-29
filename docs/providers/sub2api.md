@@ -1,6 +1,6 @@
 # Sub2API
 
-Each Sub2API connection tracks either a user subscription or the upstream accounts managed by an administrator. Choose **Customize → Self-hostable providers → Add Account → Connection → Add**, then use **Track** to select a mode.
+Each Sub2API connection tracks either a user subscription or the upstream accounts managed by an administrator. Choose **Customize → Self-hostable providers → Add Account → Sub2API → Connection → Add**, then use **Track** to select a mode. **Add Account** asks for **Sub2API** only while a [CLIProxyAPI](cliproxyapi.md) server can also be added.
 
 ## User subscription
 
@@ -81,7 +81,7 @@ accounts. Requests use gzip when supported by the server.
 
 ### Administrator setup
 
-In **Customize**, select **Add Account** under **Self-hostable providers** to create an independent account. In its **Connection**
+In **Customize**, select **Add Account → Sub2API** under **Self-hostable providers** to create an independent account. In its **Connection**
 card, select **Add**, choose **Upstream accounts (admin)**, and configure the instance address and administrator login. Select **Save** to
 collapse the form, or **Done** to discard edits. Use **Edit** to reopen a configured connection. OpenQuota signs in through
 `/api/v1/auth/login`, discovers the active OAuth accounts for the selected upstream, and reads Codex quota from

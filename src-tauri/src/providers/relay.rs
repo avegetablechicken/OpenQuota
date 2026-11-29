@@ -6,6 +6,10 @@ use std::collections::HashMap;
 
 use reqwest::{blocking::RequestBuilder, header::HeaderValue, StatusCode};
 
+/// Where a relayed request carries the credential's access token. A direct request puts its own
+/// token in its place.
+pub const RELAYED_TOKEN: &str = "$TOKEN$";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamRequest {
     pub method: &'static str,
@@ -86,6 +90,26 @@ impl UpstreamResponse {
     pub fn json(&self) -> serde_json::Value {
         serde_json::from_str(&self.body).unwrap_or(serde_json::Value::Null)
     }
+}
+
+/// Sends one request as a credential and returns its answer, or why the relay could not.
+pub type Send<'a> = &'a dyn Fn(&UpstreamRequest) -> Result<UpstreamResponse, String>;
+
+/// An account's reading, as its official provider reads it, from requests a relay sent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reading {
+    pub plan: Option<String>,
+    pub quotas: Vec<crate::models::QuotaWindow>,
+    pub value_metrics: Vec<crate::models::ValueMetric>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadingError {
+    /// The upstream refused the credential's token. The relay renews its credentials itself,
+    /// so the account must be signed in again where the relay keeps it.
+    SignInAgain,
+    /// The relay or the upstream failed; the message is safe to show.
+    Failed(String),
 }
 
 #[cfg(test)]

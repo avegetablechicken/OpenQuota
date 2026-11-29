@@ -23,11 +23,8 @@
   import type { ProviderCatalogIndex } from './metrics';
   import { canRenameProvider } from './providerNames';
   import { canAddStar, canToggleStar } from './metricPolicy';
-  import {
-    isSub2ApiSubscription,
-    showSub2ApiMetric,
-    sub2ApiUpstreamAccountName,
-  } from './sub2ApiUpstreams';
+  import { connectionAccountName, isCliProxyApiProvider } from './cliProxyApi';
+  import { isSub2ApiSubscription, showSub2ApiMetric } from './sub2ApiUpstreams';
   import { popupMenu, type NativeMenuEntry } from './nativeMenu';
   import {
     availableUsageScopes,
@@ -270,7 +267,13 @@
   let usageViewMode = $state<UsageViewMode>('all');
   let demandMorphTimer: ReturnType<typeof setTimeout> | undefined;
   const enabledProviders = $derived(
-    settings.providers.filter((provider) => provider.enabled && catalog.provider(provider.id)),
+    settings.providers.filter(
+      (provider) =>
+        provider.enabled &&
+        catalog.provider(provider.id) &&
+        // A CLIProxyAPI card shows only once its server's connection is saved.
+        (provider.detected || !isCliProxyApiProvider(provider.id)),
+    ),
   );
   const dashboardSlots = $derived(
     enabledProviders.flatMap((provider) => {
@@ -282,7 +285,7 @@
         snapshot: account.snapshot,
         accountId: account.id as string | undefined,
         displayName: providerDisplayName(provider.id),
-        upstreamAccountName: sub2ApiUpstreamAccountName(account.name) as string | undefined,
+        upstreamAccountName: connectionAccountName(account.name) as string | undefined,
         key: `${provider.id}/${account.id}`,
       })) ?? [
         {

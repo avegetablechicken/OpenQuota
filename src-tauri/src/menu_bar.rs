@@ -49,6 +49,7 @@ const ZAI_ICON: &str = include_str!("../../src/assets/provider-icons/zai.svg");
 const KIMI_ICON: &str = include_str!("../../src/assets/provider-icons/kimi.svg");
 const MINIMAX_ICON: &str = include_str!("../../src/assets/provider-icons/minimax.svg");
 const SUB2API_ICON: &str = include_str!("../../src/assets/provider-icons/sub2api.svg");
+const CLIPROXYAPI_ICON: &str = include_str!("../../src/assets/provider-icons/cliproxyapi.svg");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextGroup {
@@ -142,8 +143,10 @@ fn render_text_strip(groups: &[TextGroup]) -> Option<RenderedStrip> {
                 .ceil();
             let (icon_width, gap_before) = column_spacing(previous_provider, &group.provider_id);
             let separator_width = if icon_width == 0.0
-                && crate::providers::provider_family(&group.provider_id) == "sub2api"
-            {
+                && matches!(
+                    crate::providers::provider_family(&group.provider_id),
+                    "sub2api" | "cliproxyapi"
+                ) {
                 measure_text("+", STACKED_VALUE_SIZE).ceil()
             } else {
                 0.0
@@ -500,7 +503,7 @@ enum ProviderMarkStyle {
 
 fn provider_mark_style(provider_id: &str) -> ProviderMarkStyle {
     match crate::providers::provider_family(provider_id) {
-        "sub2api" => ProviderMarkStyle::Outline,
+        "sub2api" | "cliproxyapi" => ProviderMarkStyle::Outline,
         _ => ProviderMarkStyle::Fill,
     }
 }
@@ -656,6 +659,7 @@ fn provider_path(provider_id: &str) -> Option<&'static Path> {
     static KIMI: OnceLock<Path> = OnceLock::new();
     static MINIMAX: OnceLock<Path> = OnceLock::new();
     static SUB2API: OnceLock<Path> = OnceLock::new();
+    static CLIPROXYAPI: OnceLock<Path> = OnceLock::new();
     match crate::providers::provider_family(provider_id) {
         "claude" => Some(parsed(CLAUDE_ICON, &CLAUDE)),
         "codex" => Some(parsed(CODEX_ICON, &CODEX)),
@@ -670,6 +674,7 @@ fn provider_path(provider_id: &str) -> Option<&'static Path> {
         "kimi" => Some(parsed(KIMI_ICON, &KIMI)),
         "minimax" => Some(parsed(MINIMAX_ICON, &MINIMAX)),
         "sub2api" => Some(parsed(SUB2API_ICON, &SUB2API)),
+        "cliproxyapi" => Some(parsed(CLIPROXYAPI_ICON, &CLIPROXYAPI)),
         _ => None,
     }
 }
@@ -933,6 +938,7 @@ mod tests {
             "kimi",
             "minimax",
             "sub2api",
+            "cliproxyapi@codex",
         ] {
             let path = provider_path(provider).expect("known provider mark should exist");
             assert!(path.bounds().width() > 0.0);

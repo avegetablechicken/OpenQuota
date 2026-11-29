@@ -24,7 +24,8 @@
   .api-key-card,
   .provider-proxy-card,
   .provider-name-card,
-  .sub2api-config-card {
+  .sub2api-config-card,
+  .cliproxyapi-config-card {
     box-shadow: var(--card-shadow);
   }
 

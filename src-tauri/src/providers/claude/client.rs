@@ -32,6 +32,8 @@ const OAUTH_BETA: &str = "oauth-2025-04-20";
 // 2.1.322 also exposes Fable weekly-refund metadata (`gives_back_weekly`).
 pub(crate) const USAGE_USER_AGENT: &str = "claude-cli/2.1.322 (external, cli)";
 pub(crate) const LEGACY_USER_AGENT: &str = "claude-code/2.1.69";
+/// The usage endpoint of Claude's own OAuth host.
+pub(crate) const OFFICIAL_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// The query of the usage request: banked resets included.
 pub(crate) const USAGE_QUERY: &[(&str, &str)] = &[("cedar_ember", "1")];
 

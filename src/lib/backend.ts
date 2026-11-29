@@ -9,6 +9,9 @@ import type {
   ResetClaimOutcome,
   ResetCreditKind,
   SettingsViewState,
+  CliProxyApiConfigInput,
+  CliProxyApiConfigOutcome,
+  CliProxyApiConfigState,
   Sub2ApiConfigInput,
   Sub2ApiConfigOutcome,
   Sub2ApiConfigState,
@@ -98,6 +101,18 @@ export function clearSub2ApiConfig(providerId: string) {
 
 export function deleteSub2ApiConfig(providerId: string) {
   return invoke<Sub2ApiConfigOutcome>('delete_sub2api_config', { providerId });
+}
+
+export function getCliProxyApiConfigState(providerId: string) {
+  return invoke<CliProxyApiConfigState>('get_cliproxyapi_config_state', { providerId });
+}
+
+export function saveCliProxyApiConfig(providerId: string, config: CliProxyApiConfigInput) {
+  return invoke<CliProxyApiConfigOutcome>('save_cliproxyapi_config', { providerId, config });
+}
+
+export function deleteCliProxyApiConfig(providerId: string) {
+  return invoke<CliProxyApiConfigOutcome>('delete_cliproxyapi_config', { providerId });
 }
 
 export function getAppSettings() {

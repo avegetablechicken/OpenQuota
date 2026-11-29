@@ -450,6 +450,7 @@ fn resolved_groups(
                             .name
                             .strip_prefix("Sub2API · Codex · ")
                             .or_else(|| account.name.strip_prefix("Sub2API · Claude · "))
+                            .or_else(|| crate::providers::cliproxyapi::account_label(&account.name))
                             .unwrap_or(&account.name);
                         (
                             &account.snapshot,

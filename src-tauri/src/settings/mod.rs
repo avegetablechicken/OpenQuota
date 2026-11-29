@@ -788,7 +788,7 @@ fn sync_connection_metric_templates(
             continue;
         };
         let Some(template) =
-            crate::providers::sub2api::metric_template_for_track(&provider.id, track)
+            crate::providers::connections::metric_template_for_track(&provider.id, track)
         else {
             continue;
         };
