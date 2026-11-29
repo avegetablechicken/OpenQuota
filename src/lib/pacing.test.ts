@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatLimit, formatReset, paceTooltip, projectPace, quotaNow } from './pacing';
+import {
+  compactDeadline,
+  formatLimit,
+  formatReset,
+  paceTooltip,
+  projectPace,
+  quotaNow,
+} from './pacing';
 import type { QuotaWindow } from './types';
 
 const now = new Date('2026-07-10T12:00:00Z').getTime();
@@ -86,6 +93,14 @@ describe('quota pacing', () => {
         now,
       ).severity,
     ).toBe('spent');
+  });
+
+  it('drops the prefix of a reset for a quota on one short line', () => {
+    expect(compactDeadline('Resets in 3d 7h')).toBe('3d 7h');
+    expect(compactDeadline('Resets soon')).toBe('Soon');
+    expect(compactDeadline('Resets tomorrow at 9:00')).toBe('Tomorrow 9:00');
+    expect(compactDeadline('Resets Dec 3 at 14:00')).toBe('Dec 3 14:00');
+    expect(compactDeadline('Reset unavailable')).toBe('—');
   });
 
   it('supports countdown and exact reset modes', () => {

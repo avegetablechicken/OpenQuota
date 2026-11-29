@@ -232,3 +232,41 @@ describe('unstarted sessions', () => {
     }
   });
 });
+
+describe('compact quota line', () => {
+  function showCompact(value: QuotaWindow, onToggleUsage = vi.fn(), onToggleReset = vi.fn()) {
+    render(QuotaMetric, {
+      quota: value,
+      now,
+      usageDisplay: 'used',
+      resetDisplay: 'countdown',
+      timeFormat: 'system',
+      alwaysShowPacing: false,
+      compact: true,
+      onToggleUsage,
+      onToggleReset,
+    });
+    return { onToggleUsage, onToggleReset };
+  }
+
+  it('puts the reading and a short reset beside the label', async () => {
+    const { onToggleUsage, onToggleReset } = showCompact(quota(20));
+    const line = screen.getByRole('region', { name: 'Weekly quota' });
+    expect(line).toHaveClass('quota-line');
+    expect(screen.getByRole('heading', { name: 'Weekly' })).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Weekly used' })).toHaveAttribute(
+      'aria-valuenow',
+      '20',
+    );
+    await fireEvent.click(screen.getByRole('button', { name: '20% used' }));
+    await fireEvent.click(screen.getByRole('button', { name: '1h 24m' }));
+    expect(onToggleUsage).toHaveBeenCalledOnce();
+    expect(onToggleReset).toHaveBeenCalledOnce();
+  });
+
+  it('marks a quota that will run out with a flame that names when', () => {
+    showCompact(quota(90, 0.3));
+    const flame = screen.getByRole('img', { name: /^Limit in / });
+    expect(flame.closest('.quota-line')).toHaveClass('quota-line--pacing');
+  });
+});

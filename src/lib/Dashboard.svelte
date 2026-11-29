@@ -18,7 +18,6 @@
     USAGE_VIEW_MODES,
     type DashboardShortcut,
   } from './dashboardShortcuts';
-  import { UPSTREAM_ACCOUNT_HEADER_STYLE } from './shareCard';
   import type { SpendProjection } from './totalSpend';
   import type { ProviderCatalogIndex } from './metrics';
   import { canRenameProvider } from './providerNames';
@@ -810,8 +809,10 @@
               </div>
             {/if}
             {#each rows as { snapshot, accountId, upstreamAccountName, alwaysRows, demandRows, hasDemandSection, links, key, expanded } (key)}
+              {@const compact = Boolean(accountId) && rows.length > 1}
               <section
                 class:upstream-account={Boolean(accountId)}
+                class:upstream-account--compact={compact}
                 data-account-id={accountId}
                 aria-label={upstreamAccountName ?? `${displayName} metrics`}
                 transition:slide={springMotion(reducedMotion)}
@@ -820,16 +821,27 @@
                   openProviderMenu(event, provider.id, accountId);
                 }}
               >
-                {#if accountId && rows.length > 1}
-                  <div
-                    class="upstream-account-header"
-                    style:--account-font-size={`${UPSTREAM_ACCOUNT_HEADER_STYLE.fontSize}px`}
-                    style:--account-font-weight={UPSTREAM_ACCOUNT_HEADER_STYLE.fontWeight}
-                    style:--account-gap={`${UPSTREAM_ACCOUNT_HEADER_STYLE.gap}px`}
-                    style:--account-color={`var(${UPSTREAM_ACCOUNT_HEADER_STYLE.color})`}
-                  >
-                    <h2 class="upstream-account-name">{upstreamAccountName}</h2>
+                {#if compact}
+                  <div class="upstream-account-header">
+                    <h2 class="upstream-account-name" title={upstreamAccountName}>
+                      {upstreamAccountName}
+                    </h2>
                     {#if snapshot.plan}<span class="plan">{snapshot.plan}</span>{/if}
+                    {#if hasDemandSection}
+                      <button
+                        class="upstream-account-toggle"
+                        type="button"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? 'Show less' : 'Show more'}
+                        onclick={() => toggleDemandMetrics(provider, key, accountId)}
+                      >
+                        <Icon
+                          name={expanded ? 'chevron-up' : 'chevron-down'}
+                          size={10}
+                          strokeWidth={2.2}
+                        />
+                      </button>
+                    {/if}
                   </div>
                 {/if}
                 {#each snapshot.notices as notice (notice.id)}
@@ -898,6 +910,7 @@
                             usageScope={row.usageScope}
                             {tokensOnly}
                             {reducedMotion}
+                            {compact}
                             {onSettingsChange}
                           />
                         </div>
@@ -907,21 +920,23 @@
                 {/each}
                 {#if hasDemandSection}
                   <div class="demand-section-slot" transition:slide={springMotion(reducedMotion)}>
-                    <button
-                      class="demand-divider"
-                      data-reorder-group={`dashboard-metrics:${key}`}
-                      data-reorder-id="section:onDemand"
-                      type="button"
-                      aria-expanded={expanded}
-                      aria-label={expanded ? 'Show less' : 'Show more'}
-                      onclick={() => toggleDemandMetrics(provider, key, accountId)}
-                    >
-                      <Icon
-                        name={expanded ? 'chevron-up' : 'chevron-down'}
-                        size={10}
-                        strokeWidth={2.2}
-                      />
-                    </button>
+                    {#if !compact}
+                      <button
+                        class="demand-divider"
+                        data-reorder-group={`dashboard-metrics:${key}`}
+                        data-reorder-id="section:onDemand"
+                        type="button"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? 'Show less' : 'Show more'}
+                        onclick={() => toggleDemandMetrics(provider, key, accountId)}
+                      >
+                        <Icon
+                          name={expanded ? 'chevron-up' : 'chevron-down'}
+                          size={10}
+                          strokeWidth={2.2}
+                        />
+                      </button>
+                    {/if}
                     {#if expanded}
                       <div class="demand-metrics" transition:slide={springMotion(reducedMotion)}>
                         {#each demandRows as row (row.key)}
@@ -990,6 +1005,7 @@
                                     usageScope={row.usageScope}
                                     {tokensOnly}
                                     {reducedMotion}
+                                    {compact}
                                     {onSettingsChange}
                                   />
                                 </div>
@@ -1049,32 +1065,99 @@
       white-space: nowrap;
     }
 
-    .upstream-account + .upstream-account {
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px solid var(--separator);
+    /* Several accounts share one card: each is a short block under its own name. */
+    .upstream-account--compact {
+      position: relative;
+      padding: 6px 0 4px;
+    }
+
+    /* Room on both sides of the line, so each account reads as its own block. */
+    .upstream-account--compact + .upstream-account--compact {
+      margin-top: 9px;
+      padding-top: 12px;
+    }
+
+    .upstream-account--compact + .upstream-account--compact::before {
+      position: absolute;
+      top: 0;
+      right: 14px;
+      left: 14px;
+      height: 1px;
+      background: var(--separator);
+      content: '';
     }
 
     .upstream-account-header {
       display: flex;
-      align-items: baseline;
-      gap: var(--account-gap);
-      padding: 3px 2px 7px;
+      min-height: 22px;
+      align-items: center;
+      gap: 6px;
+      padding: 0 8px 3px 14px;
     }
 
     .upstream-account-name {
       min-width: 0;
+      flex: 1 1 auto;
       margin: 0;
-      overflow-wrap: anywhere;
-      color: var(--account-color);
-      font-size: var(--account-font-size);
-      font-weight: var(--account-font-weight);
+      overflow: hidden;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      line-height: 16px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .upstream-account-header .plan {
-      color: var(--account-color);
-      font-size: var(--account-font-size);
-      font-weight: var(--account-font-weight);
+      flex: none;
+      padding: 2px 6px;
+      border-radius: 999px;
+      color: var(--secondary);
+      background: var(--button-hover);
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 12px;
+    }
+
+    .upstream-account-toggle {
+      display: grid;
+      width: 20px;
+      height: 20px;
+      flex: none;
+      padding: 0;
+      border: 0;
+      border-radius: 6px;
+      color: var(--secondary);
+      background: none;
+      cursor: pointer;
+      place-items: center;
+    }
+
+    .upstream-account-toggle:hover,
+    .upstream-account-toggle:focus-visible {
+      color: var(--text);
+      background: var(--button-hover);
+    }
+
+    /* Other metrics of an account speak at the same size as its quotas. */
+    .upstream-account--compact .metric:not(.quota-line) {
+      padding-top: 5px;
+      padding-bottom: 5px;
+    }
+
+    .upstream-account--compact .trend-row {
+      padding: 4px 14px 5px;
+    }
+
+    .upstream-account--compact .value-row {
+      padding: 4px 14px;
+    }
+
+    .upstream-account--compact .trend-row > strong,
+    .upstream-account--compact .value-row > span:first-child {
+      color: var(--secondary);
+      font-weight: 500;
     }
 
     .plan {

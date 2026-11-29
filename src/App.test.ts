@@ -380,6 +380,11 @@ describe('OpenQuota dashboard', () => {
             within(card).getByRole('heading', { name: 'Same name', level: 2 }),
           ).toBeInTheDocument();
           expect(card.querySelector('.upstream-account-header .plan')).toHaveTextContent('Plus');
+          // Each account is a short block: quotas on two lines, its toggle beside its name.
+          expect(card.querySelector('.quota-line')).toBeInTheDocument();
+          expect(card.querySelector('.demand-divider')).not.toBeInTheDocument();
+        } else {
+          expect(card.querySelector('.quota-line')).not.toBeInTheDocument();
         }
         expect(within(card).getByRole('progressbar', { name: 'Session used' })).toHaveAttribute(
           'aria-valuenow',

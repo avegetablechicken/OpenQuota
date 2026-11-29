@@ -96,6 +96,13 @@ export function formatLimit(
   return formatDeadline('Limit', value, now, mode, timeFormat);
 }
 
+/** A reset or limit line without its prefix, for a quota on one short line: `3d 7h`, `Tomorrow 9:00`. */
+export function compactDeadline(line: string) {
+  if (line === 'Reset unavailable') return '—';
+  const short = line.replace(/^(?:Resets|Limit)(?: in)? /, '').replace(' at ', ' ');
+  return short.charAt(0).toUpperCase() + short.slice(1);
+}
+
 function formatDeadline(
   prefix: string,
   value: number,

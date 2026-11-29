@@ -29,6 +29,8 @@
     usageScope?: UsageScope;
     tokensOnly?: boolean;
     reducedMotion?: boolean;
+    /** One account among several in a card: quotas fit on two short lines. */
+    compact?: boolean;
     onSettingsChange: (settings: AppSettings) => void;
   }
   let {
@@ -41,6 +43,7 @@
     usageScope,
     tokensOnly = false,
     reducedMotion = false,
+    compact = false,
     onSettingsChange,
   }: Props = $props();
   const definition = $derived(catalog.metric(layout.id));
@@ -88,6 +91,7 @@
     timeFormat={settings.timeFormat}
     alwaysShowPacing={settings.alwaysShowPacing}
     sessionWindow={definition.source.sessionWindow}
+    {compact}
     onToggleUsage={() =>
       onSettingsChange({
         ...settings,
@@ -103,6 +107,13 @@
     resetDisplay={settings.resetDisplay}
     timeFormat={settings.timeFormat}
   />
+{:else if compact && (definition?.source.kind === 'quota' || definition?.source.kind === 'quotaOrValue')}
+  <section class="metric metric--no-data quota-line" aria-label={`${definition.label} quota`}>
+    <div class="quota-line__top">
+      <h2 class="quota-line__label">{definition.label}</h2>
+      <span class="quota-line__reading">No data</span>
+    </div>
+  </section>
 {:else if definition?.source.kind === 'quota' || definition?.source.kind === 'quotaOrValue'}
   <section class="metric metric--no-data" aria-label={`${definition.label} quota`}>
     <div class="metric__heading"><h2>{definition.label}</h2></div>
