@@ -17,6 +17,7 @@ mod registry;
 pub mod sub2api;
 #[cfg(test)]
 pub mod test_http;
+pub mod upstream_accounts;
 pub mod zai;
 
 pub use detection::{detect_local_credentials, CredentialProbeResults, CredentialProbeStatus};

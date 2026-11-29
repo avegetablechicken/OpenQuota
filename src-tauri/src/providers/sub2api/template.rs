@@ -1,9 +1,5 @@
-use chrono::Utc;
-
-use crate::models::{
-    MetricDefinition, MetricLayout, MetricSection, ProviderDefinition, QuotaWindow,
-    UsagePeriodSelection,
-};
+use crate::models::{MetricLayout, MetricSection, ProviderDefinition};
+use crate::providers::upstream_accounts::{self, Upstream};
 
 use super::config::{StoredConfig, Sub2ApiMode, Sub2ApiUpstream, METRIC_TEMPLATE_VERSION};
 
@@ -14,155 +10,7 @@ pub(crate) fn test_definition(provider_id: &str) -> ProviderDefinition {
 }
 
 pub(super) fn definition_for(provider_id: &str, display_name: &str) -> ProviderDefinition {
-    let metric_id = |suffix: &str| format!("{provider_id}.{suffix}");
-    ProviderDefinition {
-        id: provider_id.into(),
-        display_name: display_name.into(),
-        short_name: "S2".into(),
-        fallback_enabled: false,
-        local_usage_source_note: None,
-        links: Vec::new(),
-        metrics: vec![
-            MetricDefinition::quota(
-                &metric_id("session"),
-                "Session",
-                "session",
-                true,
-                true,
-                MetricSection::AlwaysVisible,
-                true,
-                "S",
-            ),
-            MetricDefinition::quota_or_value(
-                &metric_id("daily"),
-                "Daily",
-                "daily",
-                false,
-                MetricSection::OnDemand,
-                false,
-                "D",
-            ),
-            MetricDefinition::quota_or_value(
-                &metric_id("weekly"),
-                "Weekly",
-                "weekly",
-                true,
-                MetricSection::AlwaysVisible,
-                true,
-                "W",
-            ),
-            MetricDefinition::quota_or_value(
-                &metric_id("monthly"),
-                "Monthly",
-                "monthly",
-                false,
-                MetricSection::OnDemand,
-                false,
-                "M",
-            ),
-            MetricDefinition::quota(
-                &metric_id("sonnet"),
-                "Sonnet",
-                "sonnet",
-                false,
-                false,
-                MetricSection::OnDemand,
-                false,
-                "Sn",
-            ),
-            MetricDefinition::quota(
-                &metric_id("fable"),
-                "Fable",
-                "fable",
-                false,
-                false,
-                MetricSection::OnDemand,
-                false,
-                "F",
-            ),
-            MetricDefinition::quota(
-                &metric_id("claude"),
-                "Claude",
-                "claude",
-                true,
-                false,
-                MetricSection::OnDemand,
-                false,
-                "C",
-            ),
-            MetricDefinition::quota(
-                &metric_id("claudeWeekly"),
-                "Claude Weekly",
-                "claudeWeekly",
-                false,
-                false,
-                MetricSection::OnDemand,
-                false,
-                "CW",
-            ),
-            MetricDefinition::quota_or_value(
-                &metric_id("extra"),
-                "Extra Usage",
-                "extra",
-                false,
-                MetricSection::OnDemand,
-                false,
-                "E",
-            ),
-            MetricDefinition::quota(
-                &metric_id("spark"),
-                "Spark",
-                "spark",
-                false,
-                true,
-                MetricSection::OnDemand,
-                false,
-                "Sp",
-            ),
-            MetricDefinition::quota(
-                &metric_id("sparkWeekly"),
-                "Spark Weekly",
-                "sparkWeekly",
-                false,
-                true,
-                MetricSection::OnDemand,
-                false,
-                "SW",
-            ),
-            MetricDefinition::trend(&metric_id("trend")),
-            MetricDefinition::value(
-                &metric_id("rateLimitResets"),
-                "Rate Limit Resets",
-                "sub2apiRateLimitResets",
-                true,
-                MetricSection::OnDemand,
-                false,
-                "R",
-                Some("resets"),
-            ),
-            MetricDefinition::usage(
-                &metric_id("today"),
-                "Today",
-                UsagePeriodSelection::Today,
-                MetricSection::OnDemand,
-                "T",
-            ),
-            MetricDefinition::usage(
-                &metric_id("yesterday"),
-                "Yesterday",
-                UsagePeriodSelection::Yesterday,
-                MetricSection::OnDemand,
-                "Y",
-            ),
-            MetricDefinition::usage(
-                &metric_id("last30"),
-                "Last 30 Days",
-                UsagePeriodSelection::Last30Days,
-                MetricSection::OnDemand,
-                "M",
-            ),
-        ],
-    }
+    upstream_accounts::definition(provider_id, display_name, "S2", |_| true)
 }
 
 /// The upstream id a Sub2API track reports, as passed to [`track_shows_metric`].
@@ -211,22 +59,16 @@ pub(crate) fn track_shows_metric(
             "daily" | "weekly" | "monthly" | "today" | "yesterday" | "last30" | "trend"
         );
     }
-    let upstream_only: &[&str] = match upstream_provider_id {
-        Some("codex") => &["session", "spark", "sparkWeekly", "rateLimitResets"],
-        Some("claude") => &["session", "sonnet", "fable", "rateLimitResets"],
-        Some("antigravity") => &["session", "claude", "claudeWeekly"],
-        Some("grok") => &["monthly"],
-        _ => {
-            return !matches!(
-                suffix,
-                "daily" | "monthly" | "extra" | "claude" | "claudeWeekly"
-            )
-        }
+    let Some(upstream) = upstream_provider_id.and_then(Upstream::from_provider_id) else {
+        return !matches!(
+            suffix,
+            "daily" | "monthly" | "extra" | "claude" | "claudeWeekly"
+        );
     };
     matches!(
         suffix,
         "weekly" | "trend" | "today" | "yesterday" | "last30"
-    ) || upstream_only.contains(&suffix)
+    ) || upstream_accounts::upstream_reports(upstream, suffix)
 }
 
 /// Whether a subscription reports this metric as a percentage of a limit: daily, weekly, monthly.
@@ -237,25 +79,6 @@ pub(crate) fn subscription_percentage_metric(metric_id: &str) -> bool {
     )
 }
 
-const CANONICAL_METRIC_SUFFIXES: &[&str] = &[
-    "session",
-    "daily",
-    "weekly",
-    "monthly",
-    "sonnet",
-    "fable",
-    "claude",
-    "claudeWeekly",
-    "extra",
-    "spark",
-    "sparkWeekly",
-    "trend",
-    "rateLimitResets",
-    "today",
-    "yesterday",
-    "last30",
-];
-
 pub fn metric_template(
     provider_id: &str,
     upstream: Sub2ApiUpstream,
@@ -263,7 +86,7 @@ pub fn metric_template(
 ) -> Vec<MetricLayout> {
     let always = MetricSection::AlwaysVisible;
     let demand = MetricSection::OnDemand;
-    CANONICAL_METRIC_SUFFIXES
+    upstream_accounts::METRIC_SUFFIXES
         .iter()
         .map(|&suffix| {
             let (enabled, section, pinned) = match mode {
@@ -273,37 +96,10 @@ pub fn metric_template(
                     "today" | "yesterday" | "last30" => (true, demand, false),
                     _ => (false, demand, false),
                 },
-                Sub2ApiMode::Admin => match upstream {
-                    Sub2ApiUpstream::Claude => match suffix {
-                        "session" | "weekly" => (true, always, true),
-                        "trend" => (true, always, false),
-                        "rateLimitResets" | "today" | "yesterday" | "last30" => {
-                            (true, demand, false)
-                        }
-                        _ => (false, demand, false),
-                    },
-                    Sub2ApiUpstream::Codex => match suffix {
-                        "session" | "weekly" => (true, always, true),
-                        "trend" => (true, always, false),
-                        "spark" | "sparkWeekly" | "rateLimitResets" | "today" | "yesterday"
-                        | "last30" => (true, demand, false),
-                        _ => (false, demand, false),
-                    },
-                    // Antigravity's Session and Weekly are its Gemini pool, as in the native provider.
-                    Sub2ApiUpstream::Antigravity => match suffix {
-                        "session" | "weekly" => (true, always, true),
-                        "trend" => (true, always, false),
-                        "claude" | "claudeWeekly" | "today" | "yesterday" | "last30" => {
-                            (true, demand, false)
-                        }
-                        _ => (false, demand, false),
-                    },
-                    // Grok's billing period is weekly or monthly; only the reported one has data.
-                    Sub2ApiUpstream::Grok => match suffix {
-                        "weekly" | "monthly" | "trend" => (true, always, false),
-                        "today" | "yesterday" | "last30" => (true, demand, false),
-                        _ => (false, demand, false),
-                    },
+                Sub2ApiMode::Admin => match suffix {
+                    "trend" => (true, always, false),
+                    "today" | "yesterday" | "last30" => (true, demand, false),
+                    _ => upstream_accounts::upstream_layout(upstream, suffix),
                 },
             };
             MetricLayout {
@@ -326,37 +122,4 @@ pub(super) fn should_apply_metric_template(
             || previous.mode != mode
             || (mode == Sub2ApiMode::Admin && previous.upstream != upstream)
     })
-}
-
-pub(super) fn normalize_refreshed_quotas(
-    upstream: Sub2ApiUpstream,
-    mut quotas: Vec<QuotaWindow>,
-    now: chrono::DateTime<Utc>,
-) -> Vec<QuotaWindow> {
-    let expected: &[&str] = match upstream {
-        Sub2ApiUpstream::Codex => &["session", "weekly", "spark", "sparkWeekly"],
-        Sub2ApiUpstream::Claude => &["session", "weekly", "sonnet", "fable"],
-        Sub2ApiUpstream::Antigravity => &["session", "weekly", "claude", "claudeWeekly"],
-        Sub2ApiUpstream::Grok => &["weekly", "monthly"],
-    };
-    let mut normalized = Vec::with_capacity(quotas.len().max(expected.len()));
-
-    for &id in expected {
-        let Some(index) = quotas.iter().position(|quota| quota.id == id) else {
-            continue;
-        };
-        let mut quota = quotas.remove(index);
-        if quota
-            .resets_at
-            .as_ref()
-            .is_some_and(|resets_at| *resets_at <= now)
-        {
-            quota.used_percent = 0.0;
-            quota.resets_at = None;
-        }
-        normalized.push(quota);
-    }
-
-    normalized.extend(quotas);
-    normalized
 }

@@ -132,15 +132,8 @@ pub struct Sub2ApiConfigOutcome {
     pub warning: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Sub2ApiUpstream {
-    #[default]
-    Codex,
-    Claude,
-    Antigravity,
-    Grok,
-}
+/// Sub2API names the shared upstreams as they were named before CLIProxyAPI shared them.
+pub type Sub2ApiUpstream = crate::providers::upstream_accounts::Upstream;
 
 impl Sub2ApiUpstream {
     pub(super) fn platform(self) -> &'static str {
@@ -148,24 +141,6 @@ impl Sub2ApiUpstream {
             Self::Codex => "openai",
             Self::Claude => "anthropic",
             // Sub2API keeps Antigravity's OAuth accounts apart from Gemini CLI's (`gemini`).
-            Self::Antigravity => "antigravity",
-            Self::Grok => "grok",
-        }
-    }
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Codex => "Codex",
-            Self::Claude => "Claude",
-            Self::Antigravity => "Antigravity",
-            Self::Grok => "Grok",
-        }
-    }
-
-    pub(super) fn provider_id(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
             Self::Antigravity => "antigravity",
             Self::Grok => "grok",
         }
@@ -185,12 +160,6 @@ pub(super) fn default_display_name_for_slot(provider_id: &str) -> String {
             || "Sub2API".to_owned(),
             |number| format!("Sub2API {number}"),
         )
-}
-
-impl std::fmt::Display for Sub2ApiUpstream {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.label())
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -51,7 +51,7 @@ use config::{
     PROVIDER_ID, SUBSCRIPTION_CACHE_KEY,
 };
 use reported::AccountStats;
-use template::{definition_for, normalize_refreshed_quotas, should_apply_metric_template};
+use template::{definition_for, should_apply_metric_template};
 
 #[cfg(test)]
 use super::claude::config::ClaudeConfigError;
@@ -59,6 +59,9 @@ use super::{
     claude::{map_sub2api_claude_reset_credits, map_sub2api_usage_at},
     codex::{client::UsageResponse, mapper::map_usage},
     credential_store::{delete_owned_password, read_owned_password, write_owned_password},
+    upstream_accounts::{
+        self, normalize_refreshed_quotas, read_only_claude_resets, read_only_codex_resets,
+    },
     CacheIdentity, ProviderError, UsageProvider,
 };
 
@@ -307,35 +310,16 @@ impl Sub2ApiProvider {
         }
     }
 
-    /// The connection-level snapshot mirrors the first account and lists all of them.
     fn connection_snapshot(
         &self,
         accounts: Vec<crate::models::AccountSnapshot>,
         total: UsageHistory,
     ) -> ProviderSnapshot {
-        let mut snapshot = accounts
-            .first()
-            .map(|account| account.snapshot.clone())
-            .unwrap_or_else(|| self.empty_snapshot(Vec::new()));
-        snapshot.usage_histories = UsageHistories::account(total);
-        snapshot.accounts = Some(accounts);
-        snapshot
+        upstream_accounts::connection_snapshot(&self.provider_id, accounts, total)
     }
 
     fn empty_snapshot(&self, warnings: Vec<String>) -> ProviderSnapshot {
-        ProviderSnapshot {
-            upstream_provider_id: None,
-            accounts: None,
-            provider_id: self.provider_id.clone(),
-            plan: None,
-            quotas: Vec::new(),
-            value_metrics: Vec::new(),
-            status_metrics: Vec::new(),
-            notices: Vec::new(),
-            usage_histories: UsageHistories::account(UsageHistory::default()),
-            warnings,
-            refreshed_at: Utc::now(),
-        }
+        upstream_accounts::empty_snapshot(&self.provider_id, warnings)
     }
 
     fn account_quota(
@@ -357,14 +341,7 @@ impl Sub2ApiProvider {
                 };
                 let mut mapped =
                     map_usage(&response, None, now).map_err(|_| Sub2ApiError::InvalidResponse)?;
-                mapped.value_metrics.retain_mut(|metric| {
-                    if metric.id != "rateLimitResets" {
-                        return false;
-                    }
-                    metric.id = "sub2apiRateLimitResets".into();
-                    metric.expiries_at.clear();
-                    true
-                });
+                read_only_codex_resets(&mut mapped.value_metrics);
                 (mapped.plan, mapped.quotas, mapped.value_metrics)
             }
             Sub2ApiUpstream::Claude => {
@@ -381,20 +358,10 @@ impl Sub2ApiProvider {
                         }
                     }
                     Err(Sub2ApiError::Authentication) => return Err(Sub2ApiError::Authentication),
-                    Err(_) => {
-                        for metric in &mut mapped.value_metrics {
-                            if metric.id == "claudeRateLimitResets" {
-                                metric.id = "sub2apiRateLimitResets".into();
-                                for credit in &mut metric.reset_credits {
-                                    credit.redeemable = false;
-                                }
-                            }
-                        }
-                    }
+                    // Without the dedicated answer, the usage's own credits stay read-only.
+                    Err(_) => {}
                 }
-                mapped
-                    .value_metrics
-                    .retain(|metric| metric.id == "sub2apiRateLimitResets");
+                read_only_claude_resets(&mut mapped.value_metrics);
                 (mapped.plan, mapped.quotas, mapped.value_metrics)
             }
             Sub2ApiUpstream::Antigravity | Sub2ApiUpstream::Grok => {
