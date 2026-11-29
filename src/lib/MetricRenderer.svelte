@@ -104,7 +104,6 @@
     label={definition.label}
     metric={valueMetric}
     {now}
-    resetDisplay={settings.resetDisplay}
     timeFormat={settings.timeFormat}
   />
 {:else if compact && (definition?.source.kind === 'quota' || definition?.source.kind === 'quotaOrValue')}
@@ -171,7 +170,6 @@
     label={definition.label}
     metric={valueMetric}
     {now}
-    resetDisplay={settings.resetDisplay}
     timeFormat={settings.timeFormat}
   />
 {/if}

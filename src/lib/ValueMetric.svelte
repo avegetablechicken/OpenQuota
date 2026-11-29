@@ -2,20 +2,18 @@
   import { onDestroy, tick } from 'svelte';
   import { computeFixedPopoverTop, type VerticalBounds } from './floatingPosition';
   import { formatMetricValue } from './metricFormat';
-  import { formatReset } from './pacing';
   import Icon from './Icon.svelte';
   import ResetCreditsDetail from './ResetCreditsDetail.svelte';
-  import type { ResetCreditKind, ValueMetric } from './types';
+  import type { ValueMetric } from './types';
 
   interface Props {
     label: string;
     metric: ValueMetric | null;
     now: number;
-    resetDisplay: 'countdown' | 'exact';
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
   }
 
-  let { label, metric, now, resetDisplay, timeFormat }: Props = $props();
+  let { label, metric, now, timeFormat }: Props = $props();
   let detailOpen = $state(false);
   let detailTop = $state(8);
   let detailAnchor = $state<VerticalBounds | null>(null);
@@ -30,18 +28,14 @@
         ? 'claude'
         : null,
   );
-  const showsResetDetail = $derived(claimProvider !== null);
+  // Resets of an account managed elsewhere (Sub2API, CLIProxyAPI) show the same timeline,
+  // without claiming.
+  const readOnlyResets = $derived(metric?.id === 'sub2apiRateLimitResets');
+  const showsResetDetail = $derived(claimProvider !== null || readOnlyResets);
   const hasEstimatedValue = $derived(metric?.values.some((value) => value.estimated) ?? false);
   const hasNonFullReset = $derived(
     metric?.resetCredits?.some((credit) => credit.kind !== 'full') ?? false,
   );
-
-  function resetKindLabel(kind: ResetCreditKind) {
-    if (kind === 'fable') return 'Fable';
-    if (kind === 'partial') return 'Partial';
-    if (kind === 'full') return 'Full';
-    return 'Unknown';
-  }
 
   const reading = $derived(
     metric?.values
@@ -49,49 +43,7 @@
       .join(' · ') ?? 'No data',
   );
   const tooltip = $derived.by(() => {
-    if (!metric) return undefined;
-    if (!showsResetDetail && metric.resetCredits?.length) {
-      const sorted = [...metric.resetCredits].sort((left, right) => {
-        if (!left.expiresAt && !right.expiresAt) return 0;
-        if (!left.expiresAt) return 1;
-        if (!right.expiresAt) return -1;
-        return left.expiresAt.localeCompare(right.expiresAt);
-      });
-      const lines = sorted.map((credit, index) => {
-        const when = credit.expiresAt
-          ? formatReset(credit.expiresAt, now, resetDisplay, timeFormat).replace(
-              /^Resets(?: in)?\s*/,
-              '',
-            )
-          : 'No expiry';
-        return `${index + 1}. ${resetKindLabel(credit.kind)} · ${when}`;
-      });
-      return [resetDisplay === 'countdown' ? 'Resets expire in:' : 'Resets expire:', ...lines].join(
-        '\n',
-      );
-    }
-    if (metric.expiriesAt.length && !showsResetDetail) {
-      const sorted = [...metric.expiriesAt].sort();
-      const lines = sorted.map((expiry, index) => {
-        const formatted = formatReset(expiry, now, resetDisplay, timeFormat).replace(
-          /^Resets(?: in)?\s*/,
-          '',
-        );
-        return `${index + 1}. ${formatted}`;
-      });
-      return [resetDisplay === 'countdown' ? 'Resets expire in:' : 'Resets expire:', ...lines].join(
-        '\n',
-      );
-    }
-    const count = metric.values[0]?.number ?? 0;
-    if (
-      (metric.id === 'rateLimitResets' ||
-        metric.id === 'claudeRateLimitResets' ||
-        metric.id === 'sub2apiRateLimitResets') &&
-      count > 0
-    ) {
-      return 'Expiry times unavailable';
-    }
+    if (!metric || showsResetDetail) return undefined;
     if (metric.values.some((value) => Math.abs(value.number) >= 1000)) {
       return metric.values
         .map((value) =>
@@ -232,10 +184,11 @@
   {/if}
 </div>
 
-{#if detailOpen && metric && claimProvider}
+{#if detailOpen && metric && showsResetDetail}
   <ResetCreditsDetail
     title={label}
-    provider={claimProvider}
+    provider={claimProvider ?? undefined}
+    readOnly={readOnlyResets}
     count={Math.max(0, Math.floor(metric.values[0]?.number ?? 0))}
     expiries={metric.expiriesAt}
     resetCredits={metric.resetCredits ?? []}

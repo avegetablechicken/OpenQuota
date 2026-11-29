@@ -1958,6 +1958,13 @@ fn repeated_refreshes_use_summaries_without_opening_the_old_detail_cache() {
     let config = admin_config(base_url, super::Sub2ApiUpstream::Codex);
     for _ in 0..2 {
         let snapshot = provider.refresh_snapshot(&config).unwrap();
+        assert_eq!(snapshot.value_metrics.len(), 1);
+        assert_eq!(snapshot.value_metrics[0].id, "sub2apiRateLimitResets");
+        assert_eq!(
+            snapshot.value_metrics[0].expiries_at,
+            [Utc.with_ymd_and_hms(2026, 9, 21, 0, 19, 21).unwrap()
+                + chrono::Duration::microseconds(387_776)]
+        );
         assert_eq!(
             snapshot
                 .usage_histories

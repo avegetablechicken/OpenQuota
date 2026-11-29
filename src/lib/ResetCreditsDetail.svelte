@@ -13,6 +13,8 @@
   interface Props {
     title: string;
     provider?: 'codex' | 'claude';
+    /** For an account managed elsewhere: the timeline without its claim action. */
+    readOnly?: boolean;
     count: number;
     expiries: string[];
     resetCredits?: ResetCreditDetail[];
@@ -42,6 +44,7 @@
   let {
     title,
     provider = 'codex',
+    readOnly = false,
     count,
     expiries,
     resetCredits = [],
@@ -355,7 +358,7 @@
                   </div>
                 </div>
               {:else}
-                <div class="reset-entry">
+                <div class:reset-entry--read-only={readOnly} class="reset-entry">
                   <span class="reset-entry-label">
                     <span>{entry.exact}</span>
                     {#if entry.kindLabel}
@@ -368,19 +371,21 @@
                   </span>
                   <div class="reset-trailing">
                     {#if entry.relative}<small>{entry.relative}</small>{/if}
-                    <button
-                      class="reset-use"
-                      type="button"
-                      data-reset-trigger={index}
-                      aria-label={`Use reset expiring ${entry.exact}`}
-                      title={claimBlocked(entry)
-                        ? 'Previous reset is unresolved'
-                        : entry.redeemable
-                          ? undefined
-                          : 'Not usable right now'}
-                      disabled={!entry.redeemable || pendingId !== null || claimBlocked(entry)}
-                      onclick={() => void beginClaim(entry, index)}>Use</button
-                    >
+                    {#if !readOnly}
+                      <button
+                        class="reset-use"
+                        type="button"
+                        data-reset-trigger={index}
+                        aria-label={`Use reset expiring ${entry.exact}`}
+                        title={claimBlocked(entry)
+                          ? 'Previous reset is unresolved'
+                          : entry.redeemable
+                            ? undefined
+                            : 'Not usable right now'}
+                        disabled={!entry.redeemable || pendingId !== null || claimBlocked(entry)}
+                        onclick={() => void beginClaim(entry, index)}>Use</button
+                      >
+                    {/if}
                   </div>
                 </div>
               {/if}
@@ -539,8 +544,8 @@
       transition: opacity 100ms ease;
     }
 
-    .reset-entry:hover .reset-trailing > small,
-    .reset-entry:focus-within .reset-trailing > small {
+    .reset-entry:not(.reset-entry--read-only):hover .reset-trailing > small,
+    .reset-entry:not(.reset-entry--read-only):focus-within .reset-trailing > small {
       opacity: 0;
     }
 

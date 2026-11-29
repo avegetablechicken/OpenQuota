@@ -12,6 +12,7 @@ use std::{
     thread,
 };
 
+use chrono::TimeZone;
 use serde_json::{json, Value};
 use tempfile::{tempdir, TempDir};
 
@@ -390,7 +391,15 @@ fn codex_credentials_are_read_with_the_official_request_through_the_relay() {
                     codex_usage(10.0),
                 )
             } else if url == crate::providers::codex::client::RESET_CREDITS_URL {
-                (200, json!({}), json!({"available_count": 2}).to_string())
+                (
+                    200,
+                    json!({}),
+                    json!({"available_count": 2, "credits": [
+                        {"status": "available", "expires_at": "2026-12-01T00:00:00Z"},
+                        {"status": "consumed", "expires_at": "2026-11-30T00:00:00Z"}
+                    ]})
+                    .to_string(),
+                )
             } else {
                 (404, json!({}), String::new())
             }
@@ -428,7 +437,10 @@ fn codex_credentials_are_read_with_the_official_request_through_the_relay() {
         .map(|metric| metric.id.as_str())
         .collect();
     assert_eq!(values, ["sub2apiRateLimitResets"]);
-    assert!(first.value_metrics[0].expiries_at.is_empty());
+    assert_eq!(
+        first.value_metrics[0].expiries_at,
+        [chrono::Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap()]
+    );
     assert!(first.warnings.is_empty());
     // A credential CLIProxyAPI cannot use says why, though its usage was read.
     let cooling = &accounts[1].snapshot;

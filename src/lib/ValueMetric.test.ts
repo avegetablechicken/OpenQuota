@@ -32,7 +32,6 @@ describe('ValueMetric', () => {
         expiriesAt: [],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
 
@@ -55,7 +54,6 @@ describe('ValueMetric', () => {
         expiriesAt: [],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
 
@@ -75,7 +73,6 @@ describe('ValueMetric', () => {
         expiriesAt: ['2026-02-20T19:00:00Z', '2026-02-20T17:30:00Z'],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
 
@@ -95,7 +92,6 @@ describe('ValueMetric', () => {
         expiriesAt: [],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
     expect(screen.getAllByText('3 available')).toHaveLength(2);
@@ -112,7 +108,6 @@ describe('ValueMetric', () => {
         expiriesAt: ['2026-02-20T19:00:00Z', '2026-02-20T17:30:00Z'],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
     const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' });
@@ -146,7 +141,6 @@ describe('ValueMetric', () => {
         expiriesAt: ['2026-02-20T19:00:00Z'],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
 
@@ -183,7 +177,6 @@ describe('ValueMetric', () => {
           expiriesAt: ['2026-02-20T19:00:00Z'],
         },
         now: Date.parse('2026-02-20T16:00:00Z'),
-        resetDisplay: 'countdown',
         timeFormat: 'twentyFourHour',
       });
 
@@ -217,7 +210,6 @@ describe('ValueMetric', () => {
           expiriesAt: ['2026-02-20T19:00:00Z'],
         },
         now: Date.parse('2026-02-20T16:00:00Z'),
-        resetDisplay: 'countdown',
         timeFormat: 'twentyFourHour',
       });
 
@@ -273,7 +265,6 @@ describe('ValueMetric', () => {
       render(ValueMetric, {
         label: 'Rate Limit Resets',
         now: Date.parse('2026-10-08T12:00:00Z'),
-        resetDisplay: 'countdown',
         timeFormat: 'system',
         metric: {
           id: 'rateLimitResets',
@@ -319,7 +310,6 @@ describe('ValueMetric', () => {
         ],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
 
@@ -359,7 +349,6 @@ describe('ValueMetric', () => {
         resetCredits: [{ expiresAt: '2026-02-20T19:00:00Z', kind: 'fable', redeemable: true }],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' }));
@@ -367,7 +356,7 @@ describe('ValueMetric', () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  it('renders Sub2API Claude reset credits as read-only with kind and expiry tooltip', () => {
+  it('opens read-only Sub2API reset credits in the same timeline, without claiming', async () => {
     render(ValueMetric, {
       label: 'Rate Limit Resets',
       metric: {
@@ -376,22 +365,48 @@ describe('ValueMetric', () => {
         values: [{ number: 2, kind: 'count', label: 'available', estimated: false }],
         expiriesAt: ['2026-02-20T17:30:00Z', '2026-02-20T19:00:00Z'],
         resetCredits: [
-          { expiresAt: '2026-02-20T17:30:00Z', kind: 'fable', redeemable: false },
           { expiresAt: '2026-02-20T19:00:00Z', kind: 'full', redeemable: false },
+          { expiresAt: '2026-02-20T17:30:00Z', kind: 'fable', redeemable: false },
         ],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown',
       timeFormat: 'twentyFourHour',
     });
 
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
-    const reading = screen.getByText('2 available');
-    expect(reading).toHaveAttribute(
-      'data-tooltip',
-      'Resets expire in:\n1. Fable · 1h 30m\n2. Full · 3h',
-    );
+    const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' });
+    expect(trigger).not.toHaveAttribute('data-tooltip');
+    expect(trigger.querySelector('.expiry-dot--critical')).not.toBeNull();
+    await fireEvent.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: 'Rate Limit Resets details' });
+    expect(dialog).toBeVisible();
+    expect(
+      [...dialog.querySelectorAll('.reset-entry')].map((entry) => entry.textContent?.trim()),
+    ).toEqual([expect.stringMatching(/Fable\s*1h 30m$/), expect.stringMatching(/Full\s*3h$/)]);
+    expect(screen.queryByRole('button', { name: /Use reset/ })).not.toBeInTheDocument();
+    expect(mocks.invoke).not.toHaveBeenCalled();
   });
+
+  it('opens read-only Sub2API Codex resets by expiry alone', async () => {
+    render(ValueMetric, {
+      label: 'Rate Limit Resets',
+      metric: {
+        id: 'sub2apiRateLimitResets',
+        label: 'Rate Limit Resets',
+        values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
+        expiriesAt: ['2026-03-20T16:00:00Z'],
+      },
+      now: Date.parse('2026-02-20T16:00:00Z'),
+      timeFormat: 'twentyFourHour',
+    });
+
+    const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' });
+    expect(trigger.querySelector('.expiry-dot--normal')).not.toBeNull();
+    await fireEvent.click(trigger);
+    expect(screen.getByRole('dialog', { name: 'Rate Limit Resets details' })).toBeVisible();
+    expect(screen.getByText('28d 0h')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Use reset/ })).not.toBeInTheDocument();
+  });
+
   function claudeResetProps(account: string) {
     return {
       label: 'Rate Limit Resets',
@@ -410,7 +425,6 @@ describe('ValueMetric', () => {
         ],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
-      resetDisplay: 'countdown' as const,
       timeFormat: 'twentyFourHour' as const,
     };
   }

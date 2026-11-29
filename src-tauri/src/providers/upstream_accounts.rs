@@ -328,15 +328,14 @@ pub(crate) fn normalize_refreshed_quotas(
     normalized
 }
 
-/// Keeps only a Codex reading's reset credits, as read-only information: an account managed
-/// elsewhere is not claimed from here.
+/// Keeps only a Codex reading's reset credits, with their expiries, as read-only information: an
+/// account managed elsewhere is not claimed from here.
 pub(crate) fn read_only_codex_resets(value_metrics: &mut Vec<ValueMetric>) {
     value_metrics.retain_mut(|metric| {
         if metric.id != "rateLimitResets" {
             return false;
         }
         metric.id = READ_ONLY_RESETS_SOURCE.into();
-        metric.expiries_at.clear();
         true
     });
 }
