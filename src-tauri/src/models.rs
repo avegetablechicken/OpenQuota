@@ -102,15 +102,32 @@ pub enum ResetClaimOutcome {
     Failed,
 }
 
+/// Whether two reset expiries are the same moment. Providers round them differently, so they
+/// match within a second.
+pub fn same_moment(left: Option<DateTime<Utc>>, right: Option<DateTime<Utc>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            left.signed_duration_since(right).num_milliseconds().abs() < 1_000
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetCreditDetail {
-    /// Opaque identity of the login whose snapshot offered this reset.
+    /// Opaque identity of the account whose snapshot offered this reset, which its provider
+    /// claims it for: a login's identity, or a connection's account card. None when the provider
+    /// finds the credit's owner itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
-    pub kind: ResetCreditKind,
+    /// What the reset restores, for providers whose resets differ (Claude's); none otherwise.
+    #[serde(default)]
+    pub kind: Option<ResetCreditKind>,
+    /// Whether the card offers this reset now; its provider decides.
     #[serde(default = "default_true")]
     pub redeemable: bool,
 }

@@ -53,9 +53,8 @@ use crate::{
     pacing::NotificationEvaluator,
     pricing::PricingStore,
     providers::{
-        antigravity::AntigravityProvider, claude::reset_claim::ClaudeResetClaimService,
-        claude::ClaudeProvider, cliproxyapi::CliProxyApiProviders,
-        codex::reset_claim::CodexResetClaimService, codex::CodexProvider, copilot::CopilotProvider,
+        antigravity::AntigravityProvider, claude::ClaudeProvider,
+        cliproxyapi::CliProxyApiProviders, codex::CodexProvider, copilot::CopilotProvider,
         cursor::CursorProvider, detect_local_credentials, devin::DevinProvider, grok::GrokProvider,
         kimi::KimiProvider, minimax::MiniMaxProvider, opencode::OpenCodeProvider,
         openrouter::OpenRouterProvider, sub2api::Sub2ApiProviders, zai::ZaiProvider,
@@ -335,8 +334,6 @@ pub fn run() {
             app.manage(notifications.clone());
             app.manage(sub2api);
             app.manage(cliproxyapi);
-            app.manage(Arc::new(CodexResetClaimService::new()?));
-            app.manage(Arc::new(ClaudeResetClaimService::new()?));
 
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 if window::apply_panel_surface(&window, settings.get().theme).is_err() {
@@ -436,9 +433,7 @@ pub fn run() {
             commands::provider::delete_cliproxyapi_config,
             commands::usage::refresh_usage,
             commands::usage::refresh_provider_usage,
-            commands::usage::claim_codex_reset_credit,
-            commands::usage::claim_claude_reset_credit,
-            commands::usage::claim_upstream_reset_credit,
+            commands::usage::claim_reset_credit,
             commands::settings::get_app_settings,
             commands::settings::save_app_settings,
             commands::settings::reset_customization,

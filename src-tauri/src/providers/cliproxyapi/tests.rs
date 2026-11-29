@@ -21,7 +21,9 @@ use super::{
     provider_id, CliProxyApiConfigInput, CliProxyApiProvider, CliProxyApiProviders, SIGN_IN_AGAIN,
 };
 use crate::models::{ProviderNoticeTone, ProviderSnapshot, ResetClaimOutcome, ResetCreditKind};
-use crate::providers::{upstream_accounts::Upstream, ProviderRegistry, UsageProvider};
+use crate::providers::{
+    upstream_accounts::Upstream, ProviderRegistry, ResetCreditClaim, UsageProvider,
+};
 
 const KEY: &str = "management-secret";
 
@@ -441,6 +443,13 @@ fn codex_credentials_are_read_with_the_official_request_through_the_relay() {
         first.value_metrics[0].expiries_at,
         [chrono::Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap()]
     );
+    // Offered as the official card offers it, for this credential's card.
+    let credit = &first.value_metrics[0].reset_credits[0];
+    assert!(credit.redeemable);
+    assert_eq!(
+        credit.claim_account.as_deref(),
+        Some(accounts[0].id.as_str())
+    );
     assert!(first.warnings.is_empty());
     // A credential CLIProxyAPI cannot use says why, though its usage was read.
     let cooling = &accounts[1].snapshot;
@@ -542,13 +551,15 @@ fn a_codex_reset_is_claimed_through_the_relay_and_a_retry_keeps_its_credit() {
     let setup = setup(&fake.address);
     let expiry = chrono::Utc.with_ymd_and_hms(2026, 12, 5, 0, 0, 0).unwrap();
     let claim = |account: &str, request: &str| {
-        setup.providers.claim_reset_credit(
-            "cliproxyapi@codex",
-            account,
-            Some(expiry),
-            None,
-            request,
-        )
+        setup
+            .card(Upstream::Codex)
+            .claim_reset_credit(&ResetCreditClaim {
+                account: Some(account.into()),
+                expires_at: Some(expiry),
+                kind: None,
+                request_id: request.into(),
+            })
+            .unwrap()
     };
 
     assert_eq!(
@@ -612,13 +623,15 @@ fn a_claude_reset_is_matched_and_redeemed_through_the_relay() {
     );
     let setup = setup(&fake.address);
     let claim = |kind, request: &str| {
-        setup.providers.claim_reset_credit(
-            "cliproxyapi@claude",
-            &account_id("c"),
-            Some(chrono::Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0).unwrap()),
-            Some(kind),
-            request,
-        )
+        setup
+            .card(Upstream::Claude)
+            .claim_reset_credit(&ResetCreditClaim {
+                account: Some(account_id("c")),
+                expires_at: Some(chrono::Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0).unwrap()),
+                kind: Some(kind),
+                request_id: request.into(),
+            })
+            .unwrap()
     };
 
     assert_eq!(

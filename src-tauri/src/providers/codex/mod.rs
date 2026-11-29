@@ -188,6 +188,8 @@ pub struct CodexProvider {
     /// Logins carrying a renewal that could not be saved. Their refresh tokens were spent, so
     /// each is used in place of its saved login while that is still the one it was made from.
     unsaved_renewals: Mutex<Vec<CodexAuthState>>,
+    /// Made on the first claim; none when its client could not be built.
+    reset_claims: std::sync::OnceLock<Option<reset_claim::CodexResetClaimService>>,
 }
 
 impl CodexProvider {
@@ -203,6 +205,7 @@ impl CodexProvider {
             pricing,
             client: CodexClient::new()?,
             unsaved_renewals: Mutex::new(Vec::new()),
+            reset_claims: Default::default(),
         })
     }
 
@@ -529,6 +532,23 @@ impl crate::providers::UsageProvider for CodexProvider {
         definition()
     }
 
+    /// Finds the credit's owner among the local logins itself, so the credit names no account.
+    fn claim_reset_credit(
+        &self,
+        claim: &crate::providers::ResetCreditClaim,
+    ) -> Option<crate::models::ResetClaimOutcome> {
+        let Some(expiry) = claim.expires_at else {
+            return Some(crate::models::ResetClaimOutcome::Failed);
+        };
+        let Some(claims) = self
+            .reset_claims
+            .get_or_init(|| reset_claim::CodexResetClaimService::new().ok())
+        else {
+            return Some(crate::models::ResetClaimOutcome::Failed);
+        };
+        Some(claims.claim(expiry, &claim.request_id))
+    }
+
     fn supports_local_usage(&self) -> bool {
         true
     }
@@ -635,6 +655,7 @@ mod account_tests {
             pricing: pricing.clone(),
             client: CodexClient::new().unwrap(),
             unsaved_renewals: Default::default(),
+            reset_claims: Default::default(),
         };
         let unresolved = CodexProvider {
             account_identity: None,
@@ -642,6 +663,7 @@ mod account_tests {
             pricing,
             client: CodexClient::new().unwrap(),
             unsaved_renewals: Default::default(),
+            reset_claims: Default::default(),
         };
 
         assert_eq!(

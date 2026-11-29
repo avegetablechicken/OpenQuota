@@ -198,6 +198,8 @@ pub struct ClaudeProvider {
     /// Renewals that could not be saved. Their refresh tokens were spent, so each is used in
     /// place of its saved login while that still holds the spent token.
     unsaved_renewals: Mutex<Vec<UnsavedRenewal>>,
+    /// Made on the first claim; none when its client could not be built.
+    reset_claims: std::sync::OnceLock<Option<reset_claim::ClaudeResetClaimService>>,
 }
 
 impl ClaudeProvider {
@@ -227,6 +229,7 @@ impl ClaudeProvider {
             last_good: Mutex::new(None),
             rate_limited_until: Mutex::new(None),
             unsaved_renewals: Mutex::new(Vec::new()),
+            reset_claims: Default::default(),
         }
     }
 
@@ -714,6 +717,27 @@ fn provider_error(error: ClaudeError) -> crate::providers::ProviderError {
 impl crate::providers::UsageProvider for ClaudeProvider {
     fn definition(&self) -> ProviderDefinition {
         definition()
+    }
+
+    /// Claims for the Claude Code login that offered the reset, which the credit names.
+    fn claim_reset_credit(
+        &self,
+        claim: &crate::providers::ResetCreditClaim,
+    ) -> Option<crate::models::ResetClaimOutcome> {
+        use crate::models::ResetClaimOutcome;
+        if self.credential_scope != ClaudeCredentialScope::Standard {
+            return None;
+        }
+        let Some(account) = claim.account.as_deref() else {
+            return Some(ResetClaimOutcome::Failed);
+        };
+        let Some(claims) = self
+            .reset_claims
+            .get_or_init(|| reset_claim::ClaudeResetClaimService::new().ok())
+        else {
+            return Some(ResetClaimOutcome::Failed);
+        };
+        Some(claims.claim(claim.expires_at, claim.kind, account, &claim.request_id))
     }
 
     fn supports_local_usage(&self) -> bool {

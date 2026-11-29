@@ -1,11 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import {
-    claimClaudeResetCredit,
-    claimCodexResetCredit,
-    claimUpstreamResetCredit,
-    refreshProviderUsage,
-  } from './backend';
+  import { claimResetCredit, refreshProviderUsage } from './backend';
   import { getResetClaim, startResetClaim, finishResetClaim } from './resetClaims';
   import {
     clampFixedPopoverTop,
@@ -13,19 +8,14 @@
     type VerticalBounds,
   } from './floatingPosition';
   import { formatReset } from './pacing';
-  import type {
-    ResetClaimOutcome,
-    ResetClaimTarget,
-    ResetCreditDetail,
-    ResetCreditKind,
-  } from './types';
+  import type { ResetClaimOutcome, ResetCreditDetail, ResetCreditKind } from './types';
 
   interface Props {
     title: string;
-    provider?: 'codex' | 'claude';
-    /** Resets of an upstream account, claimed through the connection that keeps it, or none
-     * when the card cannot name the account. */
-    upstreamTarget?: ResetClaimTarget | null;
+    /** The card whose provider offered the resets and claims them. */
+    providerId: string;
+    /** Whose resets they are, for the wording: a connection's account's are its upstream's. */
+    upstream: 'codex' | 'claude';
     count: number;
     expiries: string[];
     resetCredits?: ResetCreditDetail[];
@@ -54,8 +44,8 @@
 
   let {
     title,
-    provider = 'codex',
-    upstreamTarget,
+    providerId,
+    upstream,
     count,
     expiries,
     resetCredits = [],
@@ -75,16 +65,12 @@
   let cancelButton = $state<HTMLButtonElement>();
   let claimTriggerIndex = $state<number | null>(null);
   const uncertainMessage = $derived(
-    `The reset may have been applied. Check the latest usage in ${provider === 'claude' ? 'Claude' : 'Codex'} before using another reset.`,
+    `The reset may have been applied. Check the latest usage in ${upstream === 'claude' ? 'Claude' : 'Codex'} before using another reset.`,
   );
 
-  // An upstream account's claims are its own, apart from any local login's.
-  const claimScope = $derived(
-    upstreamTarget ? `${upstreamTarget.providerId}/${upstreamTarget.accountId}` : provider,
-  );
-
+  // A claim is the card's: one card's unresolved claim never blocks another's.
   function claimKey(entry: ResetEntry) {
-    return `${claimScope}:${entry.claimKey}`;
+    return `${providerId}:${entry.claimKey}`;
   }
 
   function claimBlocked(entry: ResetEntry) {
@@ -116,14 +102,6 @@
     index: number,
     claimAccount: string | null = null,
   ): ResetEntry {
-    if (upstreamTarget === null) {
-      redeemable = false;
-    } else if (upstreamTarget) {
-      // The connection uses the earliest credit first.
-      if (upstreamTarget.earliestOnly && index > 0) redeemable = false;
-    } else {
-      redeemable = redeemable && (provider !== 'claude' || claimAccount !== null);
-    }
     if (!expiry) {
       return {
         id: `${claimAccount ?? ''}:none:${kind ?? 'default'}:${index}`,
@@ -186,10 +164,11 @@
         ),
       );
     }
-    return [...expiries].sort().map((expiry, index) => buildEntry(expiry, null, true, index));
+    // A reading that names no credits, as an older snapshot, offers none to claim.
+    return [...expiries].sort().map((expiry, index) => buildEntry(expiry, null, false, index));
   });
 
-  const entriesContext = $derived(JSON.stringify([provider, entries.map((entry) => entry.id)]));
+  const entriesContext = $derived(JSON.stringify([providerId, entries.map((entry) => entry.id)]));
   const hasUncertainClaim = $derived(
     entries.some((entry) => getResetClaim(claimKey(entry))?.status === 'uncertain'),
   );
@@ -257,34 +236,24 @@
     const requestId = startResetClaim(key);
     if (!requestId) return;
     const context = entriesContext;
-    const claimProvider = provider;
+    const claimProviderId = providerId;
     pendingId = entry.id;
-    const target = upstreamTarget;
     let outcome: ResetClaimOutcome;
     try {
-      outcome = target
-        ? await claimUpstreamResetCredit(
-            target.providerId,
-            target.accountId,
-            entry.expiry,
-            entry.kind,
-            requestId,
-          )
-        : claimProvider === 'claude'
-          ? await claimClaudeResetCredit(entry.expiry, entry.kind, entry.claimAccount!, requestId)
-          : entry.expiry
-            ? await claimCodexResetCredit(entry.expiry, requestId)
-            : 'failed';
+      outcome = await claimResetCredit(
+        claimProviderId,
+        entry.claimAccount,
+        entry.expiry,
+        entry.kind,
+        requestId,
+      );
     } catch {
-      // A connection's claim, like Claude's, may have been applied before its answer was lost.
-      const refreshed = target ? target.providerId : claimProvider === 'claude' ? 'claude' : null;
-      outcome = refreshed ? 'uncertain' : 'failed';
-      if (refreshed) {
-        try {
-          await refreshProviderUsage(refreshed);
-        } catch {
-          /* Keep the unresolved request. */
-        }
+      // The claim may have been applied before its answer was lost: refresh, never resend.
+      outcome = 'uncertain';
+      try {
+        await refreshProviderUsage(claimProviderId);
+      } catch {
+        /* Keep the unresolved request. */
       }
     }
     finishResetClaim(key, outcome);

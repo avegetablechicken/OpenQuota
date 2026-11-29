@@ -14,7 +14,7 @@ use super::{
     Sub2ApiMode, Sub2ApiProvider, Sub2ApiUpstream,
 };
 use crate::{
-    models::{ResetClaimOutcome, ResetCreditKind},
+    models::{same_moment, ResetClaimOutcome, ResetCreditKind},
     providers::{
         claude::map_sub2api_claude_reset_credits,
         codex::{client::UsageResponse, mapper::map_usage, reset_claim::outcome_from_consume},
@@ -24,7 +24,7 @@ use crate::{
 impl Sub2ApiProvider {
     /// Claims the reset credit expiring at `expiry` (of kind `kind`, for Claude) of the Sub2API
     /// account whose card is `account`.
-    pub fn claim_reset_credit(
+    pub(super) fn claim_reset(
         &self,
         account: &str,
         expiry: Option<DateTime<Utc>>,
@@ -34,10 +34,10 @@ impl Sub2ApiProvider {
         let Ok(Some(config)) = self.load_config() else {
             return ResetClaimOutcome::Failed;
         };
-        self.claim_reset_credit_with(&config, account, expiry, kind, redeem_request_id)
+        self.claim_reset_with(&config, account, expiry, kind, redeem_request_id)
     }
 
-    pub(super) fn claim_reset_credit_with(
+    pub(super) fn claim_reset_with(
         &self,
         config: &StoredConfig,
         account: &str,
@@ -136,19 +136,9 @@ fn claude_credit_is_redeemable(
         metric.reset_credits.iter().any(|credit| {
             credit.redeemable
                 && same_moment(credit.expires_at, expiry)
-                && kind.is_none_or(|kind| credit.kind == kind)
+                && kind.is_none_or(|kind| credit.kind == Some(kind))
         })
     })
-}
-
-fn same_moment(left: Option<DateTime<Utc>>, right: Option<DateTime<Utc>>) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => {
-            left.signed_duration_since(right).num_milliseconds().abs() < 1_000
-        }
-        (None, None) => true,
-        _ => false,
-    }
 }
 
 /// Maps Sub2API's redeem answer, which carries Claude's own result. Sub2API reports a redeem

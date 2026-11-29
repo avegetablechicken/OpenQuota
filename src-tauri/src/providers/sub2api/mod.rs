@@ -342,7 +342,8 @@ impl Sub2ApiProvider {
                 };
                 let mut mapped =
                     map_usage(&response, None, now).map_err(|_| Sub2ApiError::InvalidResponse)?;
-                upstream_codex_resets(&mut mapped.value_metrics);
+                upstream_codex_resets(&mut mapped.value_metrics, &account.id.to_string());
+                offer_earliest_reset_only(&mut mapped.value_metrics);
                 (mapped.plan, mapped.quotas, mapped.value_metrics)
             }
             Sub2ApiUpstream::Claude => {
@@ -369,7 +370,7 @@ impl Sub2ApiProvider {
                         }
                     }
                 }
-                upstream_claude_resets(&mut mapped.value_metrics);
+                upstream_claude_resets(&mut mapped.value_metrics, &account.id.to_string());
                 (mapped.plan, mapped.quotas, mapped.value_metrics)
             }
             Sub2ApiUpstream::Antigravity | Sub2ApiUpstream::Grok => {
@@ -556,9 +557,33 @@ impl Sub2ApiProviders {
     }
 }
 
+/// Sub2API asks ChatGPT to consume a credit without naming it, and its own automatic resets take
+/// the one consumed to be the earliest: a Codex card offers only that one.
+fn offer_earliest_reset_only(value_metrics: &mut [crate::models::ValueMetric]) {
+    for metric in value_metrics {
+        metric
+            .reset_credits
+            .sort_by_key(|credit| (credit.expires_at.is_none(), credit.expires_at));
+        for credit in metric.reset_credits.iter_mut().skip(1) {
+            credit.redeemable = false;
+        }
+    }
+}
+
 impl UsageProvider for Sub2ApiProvider {
     fn definition(&self) -> ProviderDefinition {
         definition_for(&self.provider_id, &self.display_name)
+    }
+
+    /// Claims through Sub2API for the account card the credit names.
+    fn claim_reset_credit(
+        &self,
+        claim: &super::ResetCreditClaim,
+    ) -> Option<crate::models::ResetClaimOutcome> {
+        let Some(account) = claim.account.as_deref() else {
+            return Some(crate::models::ResetClaimOutcome::Failed);
+        };
+        Some(self.claim_reset(account, claim.expires_at, claim.kind, &claim.request_id))
     }
 
     fn has_local_credentials(&self) -> bool {

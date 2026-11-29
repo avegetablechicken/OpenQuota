@@ -329,27 +329,28 @@ pub(crate) fn normalize_refreshed_quotas(
     normalized
 }
 
-/// Keeps only a Codex reading's reset credits, as the upstream account's: claimed through the
-/// connection that keeps the account, not as a local login's.
-pub(crate) fn upstream_codex_resets(value_metrics: &mut Vec<ValueMetric>) {
+/// Keeps only a reading's reset credits (`source`: its official provider's metric, or one the
+/// connection already read as its own), as the upstream account `account`'s: claimed for that
+/// account card through the connection that keeps it, not as a local login's.
+fn upstream_resets(value_metrics: &mut Vec<ValueMetric>, source: &str, account: &str) {
     value_metrics.retain_mut(|metric| {
-        if metric.id != "rateLimitResets" {
+        if metric.id != source && metric.id != UPSTREAM_RESETS_SOURCE {
             return false;
         }
         metric.id = UPSTREAM_RESETS_SOURCE.into();
+        for credit in &mut metric.reset_credits {
+            credit.claim_account = Some(account.to_owned());
+        }
         true
     });
 }
 
-/// Keeps only a Claude reading's reset credits, as the upstream account's: claimed through the
-/// connection that keeps the account, not as a local login's.
-pub(crate) fn upstream_claude_resets(value_metrics: &mut Vec<ValueMetric>) {
-    for metric in value_metrics.iter_mut() {
-        if metric.id == "claudeRateLimitResets" {
-            metric.id = UPSTREAM_RESETS_SOURCE.into();
-        }
-    }
-    value_metrics.retain(|metric| metric.id == UPSTREAM_RESETS_SOURCE);
+pub(crate) fn upstream_codex_resets(value_metrics: &mut Vec<ValueMetric>, account: &str) {
+    upstream_resets(value_metrics, "rateLimitResets", account);
+}
+
+pub(crate) fn upstream_claude_resets(value_metrics: &mut Vec<ValueMetric>, account: &str) {
+    upstream_resets(value_metrics, "claudeRateLimitResets", account);
 }
 
 /// A snapshot with no reading yet.

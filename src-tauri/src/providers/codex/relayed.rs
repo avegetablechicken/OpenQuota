@@ -1,11 +1,10 @@
 //! A Codex account's reading from requests a relay sends as the account, read as the official
 //! provider reads its own: the idle Plus window confirmed and the reset credits included. Its
-//! reset credits are claimed as the official provider claims its own.
-
-use std::{collections::HashMap, sync::Mutex};
+//! reset credits are claimed by the official provider's claims, with a relayed login.
 
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
+use serde_json::Value;
 
 use super::{
     clear_idle_resets,
@@ -15,7 +14,7 @@ use super::{
     },
     confirm_idle_windows,
     mapper::map_usage,
-    reset_claim::{credit_id_for_expiry, outcome_from_consume},
+    reset_claim::{ResetClaimLogin, ResetClaims},
     CodexError,
 };
 use crate::{
@@ -71,65 +70,61 @@ pub(crate) fn reading(
     })
 }
 
-/// Reset-credit claims sent through a relay. Each claim's credit is matched once by its expiry
-/// and kept with its request id, so a retry consumes that credit or none.
-#[derive(Default)]
-pub(crate) struct RelayedResetClaims {
-    matched: Mutex<HashMap<(String, String), String>>,
+/// A credential a relay sends ChatGPT's reset-credit requests as, for a claim: `account` is its
+/// card, and `account_id` the ChatGPT account the requests name, as the reading's do.
+struct RelayedLogin<'a> {
+    send: Send<'a>,
+    account: &'a str,
+    account_id: Option<&'a str>,
 }
 
-impl RelayedResetClaims {
-    /// Claims `account`'s credit expiring at `expiry`. `account_id` is the ChatGPT account the
-    /// requests name, as the reading's do.
-    pub(crate) fn claim(
+/// Claims the reset credit of the credential whose card is `account`, with the official
+/// provider's claims, sent through a relay.
+pub(crate) fn claim_reset(
+    claims: &ResetClaims,
+    send: Send<'_>,
+    account: &str,
+    account_id: Option<&str>,
+    expiry: DateTime<Utc>,
+    redeem_request_id: &str,
+) -> ResetClaimOutcome {
+    let login = RelayedLogin {
+        send,
+        account,
+        account_id,
+    };
+    claims.claim(&[login], expiry, redeem_request_id)
+}
+
+impl ResetClaimLogin for RelayedLogin<'_> {
+    fn identity(&self) -> Option<String> {
+        Some(self.account.to_owned())
+    }
+
+    fn fetch_reset_credits(&self) -> Result<(StatusCode, Value), ()> {
+        (self.send)(&reset_credits_request(
+            RESET_CREDITS_URL,
+            RELAYED_TOKEN,
+            self.account_id,
+        ))
+        .map(|response| (response.status, response.json()))
+        .map_err(|_| ())
+    }
+
+    fn consume_reset_credit(
         &self,
-        send: Send<'_>,
-        account: &str,
-        account_id: Option<&str>,
-        expiry: DateTime<Utc>,
+        credit_id: &str,
         redeem_request_id: &str,
-    ) -> ResetClaimOutcome {
-        let key = (account.to_owned(), redeem_request_id.to_owned());
-        let matched = self
-            .matched
-            .lock()
-            .ok()
-            .and_then(|matched| matched.get(&key).cloned());
-        let credit_id = match matched {
-            Some(credit_id) => credit_id,
-            None => {
-                let Ok(listed) = send(&reset_credits_request(
-                    RESET_CREDITS_URL,
-                    RELAYED_TOKEN,
-                    account_id,
-                )) else {
-                    return ResetClaimOutcome::Failed;
-                };
-                if !listed.status.is_success() {
-                    return ResetClaimOutcome::Failed;
-                }
-                let Some(credit_id) = credit_id_for_expiry(&listed.json(), expiry) else {
-                    return ResetClaimOutcome::NoCredit;
-                };
-                if let Ok(mut matched) = self.matched.lock() {
-                    if matched.len() >= 256 {
-                        matched.clear();
-                    }
-                    matched.insert(key, credit_id.clone());
-                }
-                credit_id
-            }
-        };
-        match send(&consume_reset_credit_request(
+    ) -> Result<(StatusCode, Value), ()> {
+        (self.send)(&consume_reset_credit_request(
             CONSUME_RESET_CREDIT_URL,
             RELAYED_TOKEN,
-            account_id,
-            &credit_id,
+            self.account_id,
+            credit_id,
             redeem_request_id,
-        )) {
-            Ok(consumed) => outcome_from_consume(consumed.status, &consumed.json()),
-            Err(_) => ResetClaimOutcome::Failed,
-        }
+        ))
+        .map(|response| (response.status, response.json()))
+        .map_err(|_| ())
     }
 }
 

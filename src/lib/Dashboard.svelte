@@ -1035,7 +1035,6 @@
                               {tokensOnly}
                               {reducedMotion}
                               {compact}
-                              {accountId}
                               {onSettingsChange}
                             />
                           </div>
@@ -1135,7 +1134,6 @@
                                       {tokensOnly}
                                       {reducedMotion}
                                       {compact}
-                                      {accountId}
                                       {onSettingsChange}
                                     />
                                   </div>

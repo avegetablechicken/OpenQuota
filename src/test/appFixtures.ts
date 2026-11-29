@@ -211,6 +211,10 @@ export const codexState: ProviderViewState = {
         label: 'Rate Limit Resets',
         values: [{ number: 2, kind: 'count', label: 'available', estimated: false }],
         expiriesAt: ['2099-01-02T00:00:00Z', '2099-01-03T00:00:00Z'],
+        resetCredits: [
+          { expiresAt: '2099-01-02T00:00:00Z', kind: null, redeemable: true },
+          { expiresAt: '2099-01-03T00:00:00Z', kind: null, redeemable: true },
+        ],
       },
       {
         id: 'credits',

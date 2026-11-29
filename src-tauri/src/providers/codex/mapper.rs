@@ -1,7 +1,9 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
-use crate::models::{MetricValue, MetricValueKind, QuotaFormat, QuotaWindow, ValueMetric};
+use crate::models::{
+    MetricValue, MetricValueKind, QuotaFormat, QuotaWindow, ResetCreditDetail, ValueMetric,
+};
 
 use super::{client::UsageResponse, CodexError};
 
@@ -402,6 +404,16 @@ fn map_reset_credits(body: &Value, dedicated: Option<&UsageResponse>) -> Option<
         .filter_map(|credit| parse_expiry(credit.get("expires_at")))
         .collect::<Vec<_>>();
     expiries_at.sort();
+    // Each listed credit can be consumed; the claim finds its owner among the logins.
+    let reset_credits = expiries_at
+        .iter()
+        .map(|expiry| ResetCreditDetail {
+            claim_account: None,
+            expires_at: Some(*expiry),
+            kind: None,
+            redeemable: true,
+        })
+        .collect();
     Some(ValueMetric {
         id: "rateLimitResets".into(),
         label: "Rate Limit Resets".into(),
@@ -412,7 +424,7 @@ fn map_reset_credits(body: &Value, dedicated: Option<&UsageResponse>) -> Option<
             estimated: false,
         }],
         expiries_at,
-        reset_credits: Vec::new(),
+        reset_credits,
     })
 }
 
@@ -1047,6 +1059,23 @@ mod tests {
         assert_eq!(mapped.value_metrics[0].values[0].number, 2.0);
         assert_eq!(mapped.value_metrics[0].expiries_at.len(), 2);
         assert!(mapped.value_metrics[0].expiries_at[0] < mapped.value_metrics[0].expiries_at[1]);
+        // Each available credit is offered, naming no account or kind: the claim finds them.
+        let credits = &mapped.value_metrics[0].reset_credits;
+        assert_eq!(
+            credits
+                .iter()
+                .map(|credit| credit.expires_at)
+                .collect::<Vec<_>>(),
+            mapped.value_metrics[0]
+                .expiries_at
+                .iter()
+                .copied()
+                .map(Some)
+                .collect::<Vec<_>>()
+        );
+        assert!(credits.iter().all(|credit| credit.redeemable
+            && credit.kind.is_none()
+            && credit.claim_account.is_none()));
         assert_eq!(mapped.value_metrics[1].id, "credits");
     }
 

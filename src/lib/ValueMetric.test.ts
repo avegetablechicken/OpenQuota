@@ -5,6 +5,11 @@ import ValueMetric from './ValueMetric.svelte';
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 
+/** Codex credits as the official reading offers them: each usable, naming no account. */
+function codexResets(expiries: string[]) {
+  return expiries.map((expiresAt) => ({ expiresAt, kind: null, redeemable: true }));
+}
+
 describe('ValueMetric', () => {
   beforeEach(() => {
     mocks.invoke.mockReset();
@@ -33,6 +38,7 @@ describe('ValueMetric', () => {
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
+      providerId: 'codex',
     });
 
     expect(screen.getByText('$1.2K · 30K credits')).toHaveAttribute(
@@ -55,6 +61,7 @@ describe('ValueMetric', () => {
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
+      providerId: 'codex',
     });
 
     expect(screen.getByLabelText('Estimated value')).toHaveAttribute(
@@ -71,9 +78,11 @@ describe('ValueMetric', () => {
         label: 'Rate Limit Resets',
         values: [{ number: 2, kind: 'count', label: 'available', estimated: false }],
         expiriesAt: ['2026-02-20T19:00:00Z', '2026-02-20T17:30:00Z'],
+        resetCredits: codexResets(['2026-02-20T19:00:00Z', '2026-02-20T17:30:00Z']),
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
+      providerId: 'codex',
     });
 
     const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' });
@@ -93,6 +102,7 @@ describe('ValueMetric', () => {
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
+      providerId: 'codex',
     });
     expect(screen.getAllByText('3 available')).toHaveLength(2);
     expect(screen.getByText('Expiry times unavailable')).toBeInTheDocument();
@@ -106,9 +116,11 @@ describe('ValueMetric', () => {
         label: 'Rate Limit Resets',
         values: [{ number: 2, kind: 'count', label: 'available', estimated: false }],
         expiriesAt: ['2026-02-20T19:00:00Z', '2026-02-20T17:30:00Z'],
+        resetCredits: codexResets(['2026-02-20T19:00:00Z', '2026-02-20T17:30:00Z']),
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
+      providerId: 'codex',
     });
     const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' });
     vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
@@ -139,9 +151,11 @@ describe('ValueMetric', () => {
         label: 'Rate Limit Resets',
         values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
         expiriesAt: ['2026-02-20T19:00:00Z'],
+        resetCredits: codexResets(['2026-02-20T19:00:00Z']),
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
+      providerId: 'codex',
     });
 
     await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' }));
@@ -157,8 +171,11 @@ describe('ValueMetric', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Use reset' }));
 
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith('claim_codex_reset_credit', {
+      expect(mocks.invoke).toHaveBeenCalledWith('claim_reset_credit', {
+        providerId: 'codex',
+        account: null,
         expiresAt: '2026-02-20T19:00:00Z',
+        kind: null,
         redeemRequestId: expect.any(String),
       }),
     );
@@ -175,9 +192,11 @@ describe('ValueMetric', () => {
           label: 'Rate Limit Resets',
           values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
           expiriesAt: ['2026-02-20T19:00:00Z'],
+          resetCredits: codexResets(['2026-02-20T19:00:00Z']),
         },
         now: Date.parse('2026-02-20T16:00:00Z'),
         timeFormat: 'twentyFourHour',
+        providerId: 'codex',
       });
 
       const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' });
@@ -208,9 +227,11 @@ describe('ValueMetric', () => {
           label: 'Rate Limit Resets',
           values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
           expiriesAt: ['2026-02-20T19:00:00Z'],
+          resetCredits: codexResets(['2026-02-20T19:00:00Z']),
         },
         now: Date.parse('2026-02-20T16:00:00Z'),
         timeFormat: 'twentyFourHour',
+        providerId: 'codex',
       });
 
       await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' }));
@@ -266,11 +287,13 @@ describe('ValueMetric', () => {
         label: 'Rate Limit Resets',
         now: Date.parse('2026-10-08T12:00:00Z'),
         timeFormat: 'system',
+        providerId: 'codex',
         metric: {
           id: 'rateLimitResets',
           label: 'Rate Limit Resets',
           values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
           expiriesAt: ['2026-10-09T12:00:00Z'],
+          resetCredits: codexResets(['2026-10-09T12:00:00Z']),
         },
       });
       const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' });
@@ -311,6 +334,7 @@ describe('ValueMetric', () => {
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
+      providerId: 'claude',
     });
 
     await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' }));
@@ -329,28 +353,29 @@ describe('ValueMetric', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Use reset' }));
 
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith('claim_claude_reset_credit', {
+      expect(mocks.invoke).toHaveBeenCalledWith('claim_reset_credit', {
+        providerId: 'claude',
         expiresAt: '2026-02-20T19:00:00Z',
         kind: 'fable',
-        claimAccount: 'account-a',
+        account: 'account-a',
         redeemRequestId: expect.any(String),
       }),
     );
     expect(await screen.findByText('Reset applied.')).toBeInTheDocument();
   });
 
-  it('offers no Claude claim from older snapshots without an account identity', async () => {
+  it('offers no claim from an older snapshot that names no credits', async () => {
     render(ValueMetric, {
       label: 'Rate Limit Resets',
       metric: {
-        id: 'claudeRateLimitResets',
+        id: 'rateLimitResets',
         label: 'Rate Limit Resets',
         values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
         expiriesAt: ['2026-02-20T19:00:00Z'],
-        resetCredits: [{ expiresAt: '2026-02-20T19:00:00Z', kind: 'fable', redeemable: true }],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
+      providerId: 'codex',
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' }));
     expect(screen.queryByRole('button', { name: /Use reset expiring/ })).not.toBeInTheDocument();
@@ -358,7 +383,7 @@ describe('ValueMetric', () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  it('claims a Sub2API Claude reset through its card, offering only what Sub2API redeems', async () => {
+  it('claims a connection account reset through its card, as the card offers it', async () => {
     mocks.invoke.mockResolvedValue('success');
     render(ValueMetric, {
       label: 'Rate Limit Resets',
@@ -368,18 +393,19 @@ describe('ValueMetric', () => {
         values: [{ number: 2, kind: 'count', label: 'available', estimated: false }],
         expiriesAt: ['2026-02-20T17:30:00Z', '2026-02-20T19:00:00Z'],
         resetCredits: [
-          { expiresAt: '2026-02-20T19:00:00Z', kind: 'full', redeemable: true },
-          { expiresAt: '2026-02-20T17:30:00Z', kind: 'fable', redeemable: false },
+          { expiresAt: '2026-02-20T19:00:00Z', kind: 'full', redeemable: true, claimAccount: '7' },
+          {
+            expiresAt: '2026-02-20T17:30:00Z',
+            kind: 'fable',
+            redeemable: false,
+            claimAccount: '7',
+          },
         ],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
-      claimTarget: {
-        providerId: 'sub2api@2',
-        accountId: '7',
-        upstream: 'claude',
-        earliestOnly: false,
-      },
+      providerId: 'sub2api@2',
+      upstreamProviderId: 'claude',
     });
 
     const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' });
@@ -387,19 +413,21 @@ describe('ValueMetric', () => {
     await fireEvent.click(trigger);
     const dialog = screen.getByRole('dialog', { name: 'Rate Limit Resets details' });
     expect(
-      [...dialog.querySelectorAll('.reset-entry')].map((entry) =>
+      [...dialog.querySelectorAll('.reset-entry')].map((entry) => [
         entry.querySelector('.reset-entry-label')?.textContent?.replace(/\s+/g, ' ').trim(),
-      ),
-    ).toEqual([expect.stringContaining('Fable'), expect.stringContaining('Full')]);
-    const uses = screen.getAllByRole('button', { name: /Use reset expiring/ });
-    expect(uses).toHaveLength(1);
-    await fireEvent.click(uses[0]);
+        entry.querySelector('.reset-use') !== null,
+      ]),
+    ).toEqual([
+      [expect.stringContaining('Fable'), false],
+      [expect.stringContaining('Full'), true],
+    ]);
+    await fireEvent.click(screen.getByRole('button', { name: /Use reset expiring/ }));
     await fireEvent.click(screen.getByRole('button', { name: 'Use reset' }));
 
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith('claim_upstream_reset_credit', {
+      expect(mocks.invoke).toHaveBeenCalledWith('claim_reset_credit', {
         providerId: 'sub2api@2',
-        accountId: '7',
+        account: '7',
         expiresAt: '2026-02-20T19:00:00Z',
         kind: 'full',
         redeemRequestId: expect.any(String),
@@ -408,81 +436,35 @@ describe('ValueMetric', () => {
     expect(await screen.findByText('Reset applied.')).toBeInTheDocument();
   });
 
-  it('offers only the earliest Codex reset when the connection picks the credit', async () => {
-    mocks.invoke.mockResolvedValue('success');
+  it('shows a connection account Codex reset as the official Codex card shows it', async () => {
     render(ValueMetric, {
       label: 'Rate Limit Resets',
       metric: {
         id: 'sub2apiRateLimitResets',
         label: 'Rate Limit Resets',
-        values: [{ number: 2, kind: 'count', label: 'available', estimated: false }],
-        expiriesAt: ['2026-03-20T16:00:00Z', '2026-03-10T16:00:00Z'],
+        values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
+        expiriesAt: ['2026-03-10T16:00:00Z'],
+        resetCredits: [
+          { expiresAt: '2026-03-10T16:00:00Z', kind: null, redeemable: true, claimAccount: 'a' },
+        ],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
-      claimTarget: { providerId: 'sub2api', accountId: '1', upstream: 'codex', earliestOnly: true },
+      providerId: 'cliproxyapi@codex',
+      upstreamProviderId: 'codex',
     });
 
-    const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' });
-    expect(trigger.querySelector('.expiry-dot--normal')).not.toBeNull();
+    const trigger = screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' });
+    // No kind: no label and no partial-reset mark, as on the Codex card.
+    expect(trigger.querySelector('.value-estimate')).toBeNull();
     await fireEvent.click(trigger);
     expect(screen.getByText('18d 0h')).toBeVisible();
-    const uses = screen.getAllByRole('button', { name: /Use reset expiring/ });
-    expect(uses).toHaveLength(1);
-    await fireEvent.click(uses[0]);
-    await fireEvent.click(screen.getByRole('button', { name: 'Use reset' }));
-    await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith('claim_upstream_reset_credit', {
-        providerId: 'sub2api',
-        accountId: '1',
-        expiresAt: '2026-03-10T16:00:00Z',
-        kind: null,
-        redeemRequestId: expect.any(String),
-      }),
-    );
+    expect(document.querySelector('.reset-kind')).toBeNull();
+    expect(screen.getByRole('button', { name: /Use reset expiring/ })).toBeEnabled();
   });
 
-  it('claims any CLIProxyAPI Codex reset, and none without an account to claim for', async () => {
-    const metric = {
-      id: 'sub2apiRateLimitResets',
-      label: 'Rate Limit Resets',
-      values: [{ number: 2, kind: 'count' as const, label: 'available', estimated: false }],
-      expiriesAt: ['2026-03-10T16:00:00Z', '2026-03-20T16:00:00Z'],
-    };
-    const props = {
-      label: 'Rate Limit Resets',
-      metric,
-      now: Date.parse('2026-02-20T16:00:00Z'),
-      timeFormat: 'twentyFourHour' as const,
-    };
-    const { unmount } = render(ValueMetric, {
-      ...props,
-      claimTarget: {
-        providerId: 'cliproxyapi@codex',
-        accountId: 'abc',
-        upstream: 'codex',
-        earliestOnly: false,
-      },
-    });
-    await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' }));
-    const uses = screen.getAllByRole('button', { name: /Use reset expiring/ });
-    expect(uses).toHaveLength(2);
-    for (const use of uses) expect(use).toBeEnabled();
-    unmount();
-
-    render(ValueMetric, props);
-    await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 2 available' }));
-    expect(screen.queryByRole('button', { name: /Use reset expiring/ })).not.toBeInTheDocument();
-  });
-
-  it('keeps an upstream account unresolved claim apart from the local login', async () => {
+  it('keeps one card unresolved claim apart from another card', async () => {
     mocks.invoke.mockRejectedValueOnce(new Error('lost')).mockResolvedValue({ providers: {} });
-    const target = {
-      providerId: 'cliproxyapi@claude',
-      accountId: 'abc',
-      upstream: 'claude' as const,
-      earliestOnly: false,
-    };
     render(ValueMetric, {
       label: 'Rate Limit Resets',
       metric: {
@@ -490,11 +472,19 @@ describe('ValueMetric', () => {
         label: 'Rate Limit Resets',
         values: [{ number: 1, kind: 'count', label: 'available', estimated: false }],
         expiriesAt: ['2026-02-20T19:00:00Z'],
-        resetCredits: [{ expiresAt: '2026-02-20T19:00:00Z', kind: 'full', redeemable: true }],
+        resetCredits: [
+          {
+            expiresAt: '2026-02-20T19:00:00Z',
+            kind: 'full',
+            redeemable: true,
+            claimAccount: 'abc',
+          },
+        ],
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour',
-      claimTarget: target,
+      providerId: 'cliproxyapi@claude',
+      upstreamProviderId: 'claude',
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 1 available' }));
     await fireEvent.click(screen.getByRole('button', { name: /Use reset expiring/ }));
@@ -505,13 +495,13 @@ describe('ValueMetric', () => {
       providerId: 'cliproxyapi@claude',
     });
     expect(screen.getByRole('button', { name: /Use reset expiring/ })).toBeDisabled();
-    // Recorded under the card's account, so a local Claude login's same reset stays usable.
+    // Recorded under the card, so a local Claude login's same reset stays usable.
     const saved = localStorage.getItem(
-      'openquota.reset-claim.v1:cliproxyapi@claude/abc::2026-02-20T19:00:00Z:full',
+      'openquota.reset-claim.v1:cliproxyapi@claude:abc:2026-02-20T19:00:00Z:full',
     );
     expect(JSON.parse(saved ?? 'null')).toMatchObject({ status: 'uncertain' });
     expect(
-      localStorage.getItem('openquota.reset-claim.v1:claude::2026-02-20T19:00:00Z:full'),
+      localStorage.getItem('openquota.reset-claim.v1:claude:abc:2026-02-20T19:00:00Z:full'),
     ).toBeNull();
   });
 
@@ -534,6 +524,7 @@ describe('ValueMetric', () => {
       },
       now: Date.parse('2026-02-20T16:00:00Z'),
       timeFormat: 'twentyFourHour' as const,
+      providerId: 'claude',
     };
   }
 

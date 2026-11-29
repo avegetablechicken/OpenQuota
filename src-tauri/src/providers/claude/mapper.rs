@@ -291,7 +291,7 @@ pub(crate) fn map_cedar_ember_resets(body: &Value, now: DateTime<Utc>) -> Option
             reset_credits.push(ResetCreditDetail {
                 claim_account: None,
                 expires_at: ends_at,
-                kind,
+                kind: Some(kind),
                 redeemable,
             });
         }
@@ -362,7 +362,7 @@ pub(crate) fn map_sub2api_claude_reset_credits(
                 reset_credits.push(ResetCreditDetail {
                     claim_account: None,
                     expires_at,
-                    kind,
+                    kind: Some(kind),
                     redeemable,
                 });
             }
@@ -733,11 +733,11 @@ mod tests {
         assert_eq!(resets.values[0].number, 3.0);
         assert_eq!(resets.expiries_at.len(), 3);
         assert_eq!(resets.reset_credits.len(), 3);
-        assert_eq!(resets.reset_credits[0].kind, ResetCreditKind::Fable);
+        assert_eq!(resets.reset_credits[0].kind, Some(ResetCreditKind::Fable));
         assert!(resets.reset_credits[0].redeemable);
-        assert_eq!(resets.reset_credits[1].kind, ResetCreditKind::Fable);
+        assert_eq!(resets.reset_credits[1].kind, Some(ResetCreditKind::Fable));
         assert!(resets.reset_credits[1].redeemable);
-        assert_eq!(resets.reset_credits[2].kind, ResetCreditKind::Full);
+        assert_eq!(resets.reset_credits[2].kind, Some(ResetCreditKind::Full));
         assert!(!resets.reset_credits[2].redeemable);
     }
 
@@ -818,7 +818,7 @@ mod tests {
             assert_eq!(resets.reset_credits.len(), 1, "{body}");
             assert_eq!(
                 resets.reset_credits[0].kind,
-                ResetCreditKind::Full,
+                Some(ResetCreditKind::Full),
                 "{body}"
             );
         }
@@ -875,8 +875,8 @@ mod tests {
         assert_eq!(metric.id, "sub2apiRateLimitResets");
         assert_eq!(metric.values[0].number, 3.0);
         assert_eq!(metric.expiries_at.len(), 3);
-        assert_eq!(metric.reset_credits[0].kind, ResetCreditKind::Fable);
-        assert_eq!(metric.reset_credits[1].kind, ResetCreditKind::Full);
+        assert_eq!(metric.reset_credits[0].kind, Some(ResetCreditKind::Fable));
+        assert_eq!(metric.reset_credits[1].kind, Some(ResetCreditKind::Full));
         // Sub2API names the usable grant; the others wait their turn.
         assert_eq!(
             metric

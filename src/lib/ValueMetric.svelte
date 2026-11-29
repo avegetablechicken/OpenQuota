@@ -4,18 +4,20 @@
   import { formatMetricValue } from './metricFormat';
   import Icon from './Icon.svelte';
   import ResetCreditsDetail from './ResetCreditsDetail.svelte';
-  import type { ResetClaimTarget, ValueMetric } from './types';
+  import type { ValueMetric } from './types';
 
   interface Props {
     label: string;
     metric: ValueMetric | null;
     now: number;
     timeFormat: 'system' | 'twelveHour' | 'twentyFourHour';
-    /** Where an upstream account's resets are claimed: a Sub2API or CLIProxyAPI card's. */
-    claimTarget?: ResetClaimTarget | null;
+    /** The card the metric is read for, whose provider claims its resets. */
+    providerId: string;
+    /** The upstream a connection card's account belongs to. */
+    upstreamProviderId?: string | null;
   }
 
-  let { label, metric, now, timeFormat, claimTarget = null }: Props = $props();
+  let { label, metric, now, timeFormat, providerId, upstreamProviderId = null }: Props = $props();
   let detailOpen = $state(false);
   let detailTop = $state(8);
   let detailAnchor = $state<VerticalBounds | null>(null);
@@ -23,22 +25,23 @@
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let detailTrigger = $state<HTMLButtonElement>();
   let restoringTriggerFocus = false;
-  // An upstream account's resets (Sub2API, CLIProxyAPI) are its upstream's, claimed through the
-  // connection that keeps the account.
-  const upstreamResets = $derived(metric?.id === 'sub2apiRateLimitResets');
-  const claimProvider = $derived<'codex' | 'claude' | null>(
+  // Whose resets the metric holds; a connection account's (Sub2API, CLIProxyAPI) are its
+  // upstream's.
+  const resetsOf = $derived<'codex' | 'claude' | null>(
     metric?.id === 'rateLimitResets'
       ? 'codex'
       : metric?.id === 'claudeRateLimitResets'
         ? 'claude'
-        : upstreamResets
-          ? (claimTarget?.upstream ?? (metric?.resetCredits?.length ? 'claude' : 'codex'))
+        : metric?.id === 'sub2apiRateLimitResets'
+          ? upstreamProviderId === 'claude'
+            ? 'claude'
+            : 'codex'
           : null,
   );
-  const showsResetDetail = $derived(claimProvider !== null);
+  const showsResetDetail = $derived(resetsOf !== null);
   const hasEstimatedValue = $derived(metric?.values.some((value) => value.estimated) ?? false);
   const hasNonFullReset = $derived(
-    metric?.resetCredits?.some((credit) => credit.kind !== 'full') ?? false,
+    metric?.resetCredits?.some((credit) => credit.kind != null && credit.kind !== 'full') ?? false,
   );
 
   const reading = $derived(
@@ -188,11 +191,11 @@
   {/if}
 </div>
 
-{#if detailOpen && metric && claimProvider}
+{#if detailOpen && metric && resetsOf}
   <ResetCreditsDetail
     title={label}
-    provider={claimProvider}
-    upstreamTarget={upstreamResets ? claimTarget : undefined}
+    {providerId}
+    upstream={resetsOf}
     count={Math.max(0, Math.floor(metric.values[0]?.number ?? 0))}
     expiries={metric.expiriesAt}
     resetCredits={metric.resetCredits ?? []}

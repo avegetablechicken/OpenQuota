@@ -23,20 +23,13 @@ export interface MetricValue {
 export type ResetCreditKind = 'full' | 'fable' | 'partial' | 'unknown';
 
 export interface ResetCreditDetail {
+  /** The account its provider claims it for; none when the provider finds the owner. */
   claimAccount?: string | null;
   expiresAt?: string | null;
-  kind: ResetCreditKind;
+  /** What it restores, where resets differ (Claude's). */
+  kind: ResetCreditKind | null;
+  /** Whether the card offers it now: its provider decides. */
   redeemable: boolean;
-}
-
-/** The connection card and upstream account a Sub2API or CLIProxyAPI card's resets are claimed
- * through. */
-export interface ResetClaimTarget {
-  providerId: string;
-  accountId: string;
-  upstream: 'codex' | 'claude';
-  /** The connection picks the credit itself, so only the earliest is offered. */
-  earliestOnly: boolean;
 }
 
 export interface ValueMetric {

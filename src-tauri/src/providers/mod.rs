@@ -27,7 +27,10 @@ pub use detection::{detect_local_credentials, CredentialProbeResults, Credential
 pub use local_usage::log_usage::ScannedUsage;
 pub use registry::ProviderRegistry;
 
-use crate::models::{ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderSnapshot};
+use crate::models::{
+    ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderSnapshot, ResetClaimOutcome,
+    ResetCreditKind,
+};
 
 pub fn provider_family(provider_id: &str) -> &str {
     provider_id
@@ -109,10 +112,26 @@ impl ProviderError {
     }
 }
 
+/// A reset credit a provider's snapshot offered, as the card names it to claim it.
+#[derive(Debug, Clone)]
+pub struct ResetCreditClaim {
+    /// The credit's `claim_account`.
+    pub account: Option<String>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub kind: Option<ResetCreditKind>,
+    /// Names one claim: a retry carries the same id.
+    pub request_id: String,
+}
+
 pub trait UsageProvider: Send + Sync {
     fn definition(&self) -> ProviderDefinition;
     fn has_local_credentials(&self) -> bool;
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError>;
+
+    /// Claims a reset credit its snapshot offered. None for a provider without resets to claim.
+    fn claim_reset_credit(&self, _claim: &ResetCreditClaim) -> Option<ResetClaimOutcome> {
+        None
+    }
 
     /// Runtime capability, independent of UI source-note text.
     fn supports_local_usage(&self) -> bool {

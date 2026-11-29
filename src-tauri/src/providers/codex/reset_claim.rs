@@ -5,10 +5,26 @@ use reqwest::StatusCode;
 use serde_json::Value;
 
 use super::{auth::CodexAuthState, client::CodexClient};
-use crate::models::ResetClaimOutcome;
+use crate::models::{same_moment, ResetClaimOutcome};
 
-pub struct CodexResetClaimService {
-    client: CodexClient,
+/// A login a claim may consume a reset credit as: whose account it is, and ChatGPT's
+/// reset-credit requests sent as it, by OpenQuota itself or by a relay. `Err` when a request
+/// went unanswered.
+pub(crate) trait ResetClaimLogin {
+    fn identity(&self) -> Option<String>;
+    fn fetch_reset_credits(&self) -> Result<(StatusCode, Value), ()>;
+    fn consume_reset_credit(
+        &self,
+        credit_id: &str,
+        redeem_request_id: &str,
+    ) -> Result<(StatusCode, Value), ()>;
+}
+
+/// Codex reset-credit claims, however their requests travel. A claim's credit is matched once,
+/// by its expiry, and kept with its request id and its owner, so a retry consumes that credit as
+/// that account or nothing.
+#[derive(Default)]
+pub struct ResetClaims {
     matched_credit_ids: Mutex<HashMap<String, MatchedCredit>>,
 }
 
@@ -20,35 +36,26 @@ struct MatchedCredit {
     owner: Option<String>,
 }
 
-impl CodexResetClaimService {
-    pub fn new() -> Result<Self, super::CodexError> {
-        Ok(Self {
-            client: CodexClient::new()?,
-            matched_credit_ids: Mutex::new(HashMap::new()),
-        })
-    }
-
-    pub fn claim(&self, expiry: DateTime<Utc>, redeem_request_id: &str) -> ResetClaimOutcome {
+impl ResetClaims {
+    /// Claims the credit expiring at `expiry` with the first of `logins` that lists it.
+    pub(crate) fn claim(
+        &self,
+        logins: &[impl ResetClaimLogin],
+        expiry: DateTime<Utc>,
+        redeem_request_id: &str,
+    ) -> ResetClaimOutcome {
         let redeem_request_id = redeem_request_id.trim();
         if redeem_request_id.is_empty() || redeem_request_id.len() > 128 {
             return ResetClaimOutcome::Failed;
         }
-        let candidates = match CodexAuthState::load_candidates() {
-            Ok(candidates) => candidates,
-            Err(_) => {
-                crate::app_error!("provider:codex", "reset claim has no usable credentials");
-                return ResetClaimOutcome::Failed;
-            }
-        };
-
         let cached_credit = self
             .matched_credit_ids
             .lock()
             .ok()
             .and_then(|cache| cache.get(redeem_request_id).cloned());
-        let identities = candidates
+        let identities = logins
             .iter()
-            .map(CodexAuthState::account_identity)
+            .map(ResetClaimLogin::identity)
             .collect::<Vec<_>>();
         let (credit_id, indexes) = if let Some(cached) = cached_credit {
             let Some(indexes) = owner_indexes(&identities, cached.owner.as_deref(), None) else {
@@ -61,32 +68,23 @@ impl CodexResetClaimService {
             (cached.credit_id, indexes)
         } else {
             let mut matched = None;
-            for (index, candidate) in candidates.iter().enumerate() {
-                let response = match self
-                    .client
-                    .fetch_reset_credits(&candidate.access_token, candidate.account_id.as_deref())
-                {
-                    Ok(response) => response,
-                    Err(_) => {
-                        crate::app_error!("provider:codex", "reset claim list request failed");
-                        return ResetClaimOutcome::Failed;
-                    }
+            for (index, login) in logins.iter().enumerate() {
+                let Ok((status, body)) = login.fetch_reset_credits() else {
+                    crate::app_error!("provider:codex", "reset claim list request failed");
+                    return ResetClaimOutcome::Failed;
                 };
-                if matches!(
-                    response.status,
-                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-                ) {
+                if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                     continue;
                 }
-                if !response.status.is_success() || !response.body.is_object() {
+                if !status.is_success() || !body.is_object() {
                     crate::app_error!(
                         "provider:codex",
                         "reset claim list request returned HTTP {}",
-                        response.status.as_u16()
+                        status.as_u16()
                     );
                     return ResetClaimOutcome::Failed;
                 }
-                let Some(credit_id) = credit_id_for_expiry(&response.body, expiry) else {
+                let Some(credit_id) = credit_id_for_expiry(&body, expiry) else {
                     return ResetClaimOutcome::NoCredit;
                 };
                 matched = Some((credit_id, index));
@@ -114,36 +112,94 @@ impl CodexResetClaimService {
         };
 
         for index in indexes {
-            let candidate = &candidates[index];
-            let response = match self.client.consume_reset_credit(
-                &candidate.access_token,
-                candidate.account_id.as_deref(),
-                &credit_id,
-                redeem_request_id,
-            ) {
-                Ok(response) => response,
-                Err(_) => {
-                    crate::app_error!("provider:codex", "reset claim consume request failed");
-                    return ResetClaimOutcome::Failed;
-                }
+            let Ok((status, body)) =
+                logins[index].consume_reset_credit(&credit_id, redeem_request_id)
+            else {
+                crate::app_error!("provider:codex", "reset claim consume request failed");
+                return ResetClaimOutcome::Failed;
             };
-            if matches!(
-                response.status,
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-            ) {
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                 continue;
             }
-            let outcome = outcome_from_consume(response.status, &response.body);
+            let outcome = outcome_from_consume(status, &body);
             if outcome == ResetClaimOutcome::Failed {
                 crate::app_error!(
                     "provider:codex",
                     "reset claim consume returned an unsupported response (HTTP {})",
-                    response.status.as_u16()
+                    status.as_u16()
                 );
             }
             return outcome;
         }
         ResetClaimOutcome::Failed
+    }
+}
+
+/// The official provider's claims: as each local Codex login, sent by OpenQuota.
+pub struct CodexResetClaimService {
+    client: CodexClient,
+    claims: ResetClaims,
+}
+
+/// A local Codex login, whose requests OpenQuota sends with its own token.
+struct LocalLogin<'a> {
+    client: &'a CodexClient,
+    auth: CodexAuthState,
+}
+
+impl ResetClaimLogin for LocalLogin<'_> {
+    fn identity(&self) -> Option<String> {
+        self.auth.account_identity()
+    }
+
+    fn fetch_reset_credits(&self) -> Result<(StatusCode, Value), ()> {
+        self.client
+            .fetch_reset_credits(&self.auth.access_token, self.auth.account_id.as_deref())
+            .map(|response| (response.status, response.body))
+            .map_err(|_| ())
+    }
+
+    fn consume_reset_credit(
+        &self,
+        credit_id: &str,
+        redeem_request_id: &str,
+    ) -> Result<(StatusCode, Value), ()> {
+        self.client
+            .consume_reset_credit(
+                &self.auth.access_token,
+                self.auth.account_id.as_deref(),
+                credit_id,
+                redeem_request_id,
+            )
+            .map(|response| (response.status, response.body))
+            .map_err(|_| ())
+    }
+}
+
+impl CodexResetClaimService {
+    pub fn new() -> Result<Self, super::CodexError> {
+        Ok(Self {
+            client: CodexClient::new()?,
+            claims: ResetClaims::default(),
+        })
+    }
+
+    pub fn claim(&self, expiry: DateTime<Utc>, redeem_request_id: &str) -> ResetClaimOutcome {
+        let candidates = match CodexAuthState::load_candidates() {
+            Ok(candidates) => candidates,
+            Err(_) => {
+                crate::app_error!("provider:codex", "reset claim has no usable credentials");
+                return ResetClaimOutcome::Failed;
+            }
+        };
+        let logins = candidates
+            .into_iter()
+            .map(|auth| LocalLogin {
+                client: &self.client,
+                auth,
+            })
+            .collect::<Vec<_>>();
+        self.claims.claim(&logins, expiry, redeem_request_id)
     }
 }
 
@@ -175,7 +231,7 @@ fn owner_indexes(
     Some(indexes)
 }
 
-pub(crate) fn credit_id_for_expiry(body: &Value, expiry: DateTime<Utc>) -> Option<String> {
+fn credit_id_for_expiry(body: &Value, expiry: DateTime<Utc>) -> Option<String> {
     body.get("credits")?.as_array()?.iter().find_map(|credit| {
         if credit
             .get("status")
@@ -185,11 +241,7 @@ pub(crate) fn credit_id_for_expiry(body: &Value, expiry: DateTime<Utc>) -> Optio
             return None;
         }
         let candidate = parse_expiry(credit.get("expires_at")?)?;
-        (candidate
-            .signed_duration_since(expiry)
-            .num_milliseconds()
-            .abs()
-            < 1_000)
+        same_moment(Some(candidate), Some(expiry))
             .then(|| credit.get("id")?.as_str().map(str::to_owned))?
     })
 }

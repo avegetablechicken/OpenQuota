@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
 use serde_json::Value;
 
-use crate::models::{ResetClaimOutcome, ResetCreditKind};
+use crate::models::{same_moment, ResetClaimOutcome, ResetCreditKind};
 
 use super::{
     accounts::{identity_for_scope, profile_matches_identity},
@@ -14,8 +14,35 @@ use super::{
     mapper::{classify_reset_kind, is_valid_grant_id},
 };
 
-pub struct ClaudeResetClaimService {
-    client: ClaudeClient,
+/// A login a claim may redeem a banked reset as: Claude's profile, reset status and redeem
+/// requests sent as it, by OpenQuota itself or by a relay. `Err` when a request went
+/// unanswered.
+pub(crate) trait ResetClaimLogin {
+    fn fetch_profile(&self) -> Result<(StatusCode, Value), ()>;
+    fn fetch_reset_status(&self) -> Result<(StatusCode, Value), ()>;
+    fn redeem_reset_credit(
+        &self,
+        organization_uuid: &str,
+        grant_id: &str,
+        request_id: &str,
+    ) -> Result<(StatusCode, Value), ()>;
+}
+
+/// The account a claim is for, and how its logins are recognized as that account's.
+pub(crate) struct ClaimOwner<'a> {
+    /// The account as the snapshot that offered the reset named it.
+    pub account: &'a str,
+    /// Whether a login's profile is the account's.
+    pub owns: &'a dyn Fn(&Value) -> bool,
+    /// Whether the logins are still the account's, checked again just before the redeem.
+    pub current: &'a dyn Fn() -> bool,
+}
+
+/// Claude reset claims, however their requests travel. A claim's grant is pinned to its
+/// organization and owner with its request id, so a retry never spends another grant or targets
+/// another login; a redeem whose answer was lost blocks the same offering until it settles.
+#[derive(Default)]
+pub struct ResetClaims {
     matched_grants: Mutex<HashMap<String, MatchedGrant>>,
 }
 
@@ -32,55 +59,30 @@ struct MatchedGrant {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum GrantSelection {
+enum GrantSelection {
     Matched(String),
     NotLimited,
     Cooldown,
     NoCredit,
 }
 
-impl ClaudeResetClaimService {
-    pub fn new() -> Result<Self, super::ClaudeError> {
-        let client =
-            ClaudeClient::new_no_redirect()?.for_provider("claude", config::settings_path());
-        Ok(Self {
-            client,
-            matched_grants: Mutex::new(HashMap::new()),
-        })
-    }
-
-    pub fn claim(
+impl ResetClaims {
+    /// Redeems the grant expiring at `expiry` of kind `kind` with the first of `logins` that is
+    /// `owner`'s.
+    pub(crate) fn claim<L: ResetClaimLogin>(
         &self,
+        logins: impl IntoIterator<Item = L>,
+        owner: &ClaimOwner<'_>,
         expiry: Option<DateTime<Utc>>,
         kind: Option<ResetCreditKind>,
-        claim_account: &str,
         redeem_request_id: &str,
     ) -> ResetClaimOutcome {
         let redeem_request_id = redeem_request_id.trim();
-        let scope = ClaudeCredentialScope::Standard;
-        let owner_is_current = || identity_for_scope(&scope).as_deref() == Some(claim_account);
-        if !is_valid_request_id(redeem_request_id)
-            || claim_account.is_empty()
-            || !owner_is_current()
+        let claim_account = owner.account;
+        if !is_valid_request_id(redeem_request_id) || claim_account.is_empty() || !(owner.current)()
         {
             return ResetClaimOutcome::Failed;
         }
-        let config = match oauth_config() {
-            Ok(config) => config,
-            Err(_) => {
-                crate::app_error!("provider:claude", "reset claim has invalid OAuth settings");
-                return ResetClaimOutcome::Failed;
-            }
-        };
-        let candidates = load_candidates(&scope)
-            .into_iter()
-            .filter(|candidate| !candidate.inference_only && candidate.has_profile_scope())
-            .collect::<Vec<_>>();
-        if candidates.is_empty() {
-            crate::app_error!("provider:claude", "reset claim has no usable credentials");
-            return ResetClaimOutcome::Failed;
-        }
-
         let mut matched = {
             let Ok(cache) = self.matched_grants.lock() else {
                 return ResetClaimOutcome::Failed;
@@ -106,29 +108,21 @@ impl ClaudeResetClaimService {
         }
 
         // A token fingerprint identifies a credential generation, not an account. Verify each
-        // candidate's server profile so renewed tokens can retry the pinned grant safely.
-        for candidate in candidates {
-            let Some(token) = candidate.access_token() else {
+        // login's server profile so renewed tokens can retry the pinned grant safely.
+        for login in logins {
+            let Some(organization_uuid) = organization_uuid(&login, owner) else {
+                // Profile requests are read-only; an unusable login must not hide a later
+                // renewed token for the same pinned owner and grant.
                 continue;
             };
-            let organization_uuid =
-                match self.fetch_organization_uuid(token, &config, claim_account) {
-                    Ok(Some(uuid)) => uuid,
-                    // Profile requests are read-only; an unusable candidate must not hide
-                    // a later renewed token for the same pinned owner and grant.
-                    Ok(None) | Err(()) => continue,
-                };
             if let Some(cached) = &matched {
                 if cached.organization_uuid != organization_uuid {
                     continue;
                 }
             } else {
-                let (status, body) = match self.client.fetch_reset_status(token, &config) {
-                    Ok(response) => response,
-                    Err(_) => {
-                        crate::app_error!("provider:claude", "reset claim status request failed");
-                        return ResetClaimOutcome::Failed;
-                    }
+                let Ok((status, body)) = login.fetch_reset_status() else {
+                    crate::app_error!("provider:claude", "reset claim status request failed");
+                    return ResetClaimOutcome::Failed;
                 };
                 if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                     continue;
@@ -167,27 +161,21 @@ impl ClaudeResetClaimService {
                 cache.insert(redeem_request_id.to_owned(), grant.clone());
                 matched = Some(grant);
             }
-            // The CLI may have switched logins while the read-only requests were in flight.
-            if !owner_is_current() {
+            // The login may have switched while the read-only requests were in flight.
+            if !(owner.current)() {
                 return ResetClaimOutcome::Failed;
             }
             let Some(grant) = &matched else {
                 return ResetClaimOutcome::Failed;
             };
-            let response = self.client.redeem_reset_credit(
-                token,
-                &config,
+            let Ok((status, body)) = login.redeem_reset_credit(
                 &grant.organization_uuid,
                 &grant.grant_id,
                 redeem_request_id,
-            );
-            let (status, body) = match response {
-                Ok(response) => response,
-                Err(_) => {
-                    self.mark_uncertain(redeem_request_id);
-                    crate::app_error!("provider:claude", "reset claim redeem request failed");
-                    return ResetClaimOutcome::Uncertain;
-                }
+            ) else {
+                self.mark_uncertain(redeem_request_id);
+                crate::app_error!("provider:claude", "reset claim redeem request failed");
+                return ResetClaimOutcome::Uncertain;
             };
             if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                 continue;
@@ -208,39 +196,6 @@ impl ClaudeResetClaimService {
         ResetClaimOutcome::Failed
     }
 
-    fn fetch_organization_uuid(
-        &self,
-        token: &str,
-        config: &ClaudeOAuthConfig,
-        expected_identity: &str,
-    ) -> Result<Option<String>, ()> {
-        let (status, body) = self.client.fetch_profile(token, config).map_err(|_| {
-            crate::app_error!("provider:claude", "reset claim profile request failed");
-        })?;
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            return Ok(None);
-        }
-        if !status.is_success() {
-            crate::app_error!(
-                "provider:claude",
-                "reset claim profile request returned HTTP {}",
-                status.as_u16()
-            );
-            return Err(());
-        }
-        if !profile_matches_identity(&body, expected_identity) {
-            return Ok(None);
-        }
-        let Some(uuid) = extract_organization_uuid(&body) else {
-            crate::app_error!(
-                "provider:claude",
-                "reset claim profile missing organization UUID"
-            );
-            return Err(());
-        };
-        Ok(Some(uuid))
-    }
-
     fn mark_uncertain(&self, redeem_request_id: &str) {
         if let Ok(mut cache) = self.matched_grants.lock() {
             if let Some(entry) = cache.get_mut(redeem_request_id) {
@@ -250,7 +205,136 @@ impl ClaudeResetClaimService {
     }
 }
 
-pub(crate) fn is_valid_request_id(id: &str) -> bool {
+/// The organization of a login that is `owner`'s; none when it is not, or cannot say.
+fn organization_uuid(login: &impl ResetClaimLogin, owner: &ClaimOwner<'_>) -> Option<String> {
+    let Ok((status, body)) = login.fetch_profile() else {
+        crate::app_error!("provider:claude", "reset claim profile request failed");
+        return None;
+    };
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return None;
+    }
+    if !status.is_success() {
+        crate::app_error!(
+            "provider:claude",
+            "reset claim profile request returned HTTP {}",
+            status.as_u16()
+        );
+        return None;
+    }
+    if !(owner.owns)(&body) {
+        return None;
+    }
+    let uuid = extract_organization_uuid(&body);
+    if uuid.is_none() {
+        crate::app_error!(
+            "provider:claude",
+            "reset claim profile missing organization UUID"
+        );
+    }
+    uuid
+}
+
+/// The official provider's claims: as the local Claude Code login, sent by OpenQuota.
+pub struct ClaudeResetClaimService {
+    client: ClaudeClient,
+    claims: ResetClaims,
+}
+
+/// A local Claude Code login, whose requests OpenQuota sends with its own token.
+struct LocalLogin<'a> {
+    client: &'a ClaudeClient,
+    config: &'a ClaudeOAuthConfig,
+    token: String,
+}
+
+impl ResetClaimLogin for LocalLogin<'_> {
+    fn fetch_profile(&self) -> Result<(StatusCode, Value), ()> {
+        self.client
+            .fetch_profile(&self.token, self.config)
+            .map_err(|_| ())
+    }
+
+    fn fetch_reset_status(&self) -> Result<(StatusCode, Value), ()> {
+        self.client
+            .fetch_reset_status(&self.token, self.config)
+            .map_err(|_| ())
+    }
+
+    fn redeem_reset_credit(
+        &self,
+        organization_uuid: &str,
+        grant_id: &str,
+        request_id: &str,
+    ) -> Result<(StatusCode, Value), ()> {
+        self.client
+            .redeem_reset_credit(
+                &self.token,
+                self.config,
+                organization_uuid,
+                grant_id,
+                request_id,
+            )
+            .map_err(|_| ())
+    }
+}
+
+impl ClaudeResetClaimService {
+    pub fn new() -> Result<Self, super::ClaudeError> {
+        let client =
+            ClaudeClient::new_no_redirect()?.for_provider("claude", config::settings_path());
+        Ok(Self {
+            client,
+            claims: ResetClaims::default(),
+        })
+    }
+
+    pub fn claim(
+        &self,
+        expiry: Option<DateTime<Utc>>,
+        kind: Option<ResetCreditKind>,
+        claim_account: &str,
+        redeem_request_id: &str,
+    ) -> ResetClaimOutcome {
+        let scope = ClaudeCredentialScope::Standard;
+        let current = || identity_for_scope(&scope).as_deref() == Some(claim_account);
+        if claim_account.is_empty() || !current() {
+            return ResetClaimOutcome::Failed;
+        }
+        let config = match oauth_config() {
+            Ok(config) => config,
+            Err(_) => {
+                crate::app_error!("provider:claude", "reset claim has invalid OAuth settings");
+                return ResetClaimOutcome::Failed;
+            }
+        };
+        let logins = load_candidates(&scope)
+            .into_iter()
+            .filter(|candidate| !candidate.inference_only && candidate.has_profile_scope())
+            .filter_map(|candidate| {
+                Some(LocalLogin {
+                    client: &self.client,
+                    config: &config,
+                    token: candidate.access_token()?.to_owned(),
+                })
+            })
+            .collect::<Vec<_>>();
+        if logins.is_empty() {
+            crate::app_error!("provider:claude", "reset claim has no usable credentials");
+            return ResetClaimOutcome::Failed;
+        }
+        let owns = |profile: &Value| profile_matches_identity(profile, claim_account);
+        let owner = ClaimOwner {
+            account: claim_account,
+            owns: &owns,
+            current: &current,
+        };
+        self.claims
+            .claim(logins, &owner, expiry, kind, redeem_request_id)
+    }
+}
+
+fn is_valid_request_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -258,7 +342,7 @@ pub(crate) fn is_valid_request_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-pub(crate) fn extract_organization_uuid(profile: &Value) -> Option<String> {
+fn extract_organization_uuid(profile: &Value) -> Option<String> {
     let raw = profile.pointer("/organization/uuid")?.as_str()?.trim();
     is_valid_uuid(raw).then(|| raw.to_ascii_lowercase())
 }
@@ -281,7 +365,7 @@ fn is_valid_uuid(value: &str) -> bool {
     !value.bytes().all(|byte| byte == b'0' || byte == b'-')
 }
 
-pub(crate) fn select_grant(
+fn select_grant(
     body: &Value,
     expiry: Option<DateTime<Utc>>,
     kind: Option<ResetCreditKind>,
@@ -347,7 +431,7 @@ pub(crate) fn select_grant(
         if ends_at.is_some_and(|end| end <= now) {
             continue;
         }
-        if !expiry_matches(ends_at, expiry) {
+        if !same_moment(ends_at, expiry) {
             continue;
         }
         if let Some(expected_kind) = kind {
@@ -383,20 +467,6 @@ pub(crate) fn select_grant(
     }
 }
 
-fn expiry_matches(candidate: Option<DateTime<Utc>>, target: Option<DateTime<Utc>>) -> bool {
-    match (candidate, target) {
-        (Some(candidate), Some(target)) => {
-            candidate
-                .signed_duration_since(target)
-                .num_milliseconds()
-                .abs()
-                < 1_000
-        }
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
     if let Some(text) = value.as_str() {
         return DateTime::parse_from_rfc3339(text.trim())
@@ -419,7 +489,7 @@ fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
 
 /// Maps Anthropic's `/api/organizations/{org}/reset_rate_limits` response to an outcome and
 /// whether the server outcome is uncertain (and must block retries with the same request ID).
-pub(crate) fn outcome_from_redeem(status: StatusCode, body: &Value) -> (ResetClaimOutcome, bool) {
+fn outcome_from_redeem(status: StatusCode, body: &Value) -> (ResetClaimOutcome, bool) {
     if !status.is_success() {
         return (ResetClaimOutcome::Uncertain, true);
     }

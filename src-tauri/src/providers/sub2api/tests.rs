@@ -1963,6 +1963,9 @@ fn repeated_refreshes_use_summaries_without_opening_the_old_detail_cache() {
         let snapshot = provider.refresh_snapshot(&config).unwrap();
         assert_eq!(snapshot.value_metrics.len(), 1);
         assert_eq!(snapshot.value_metrics[0].id, "sub2apiRateLimitResets");
+        let credit = &snapshot.value_metrics[0].reset_credits[0];
+        assert!(credit.redeemable);
+        assert_eq!(credit.claim_account.as_deref(), Some("10"));
         assert_eq!(
             snapshot.value_metrics[0].expiries_at,
             [Utc.with_ymd_and_hms(2026, 9, 21, 0, 19, 21).unwrap()
@@ -2190,6 +2193,33 @@ fn dedicated_claude_reset_status_overrides_embedded_usage_but_errors_allow_fallb
     }
 }
 
+#[test]
+fn a_codex_card_offers_only_the_reset_sub2api_would_consume() {
+    let at = |day| Some(Utc.with_ymd_and_hms(2026, 12, day, 0, 0, 0).unwrap());
+    let credit = |expires_at| crate::models::ResetCreditDetail {
+        claim_account: Some("1".into()),
+        expires_at,
+        kind: None,
+        redeemable: true,
+    };
+    let mut metrics = vec![crate::models::ValueMetric {
+        id: "sub2apiRateLimitResets".into(),
+        label: "Rate Limit Resets".into(),
+        values: Vec::new(),
+        expiries_at: Vec::new(),
+        reset_credits: vec![credit(at(9)), credit(at(2)), credit(at(5))],
+    }];
+    super::offer_earliest_reset_only(&mut metrics);
+    assert_eq!(
+        metrics[0]
+            .reset_credits
+            .iter()
+            .map(|credit| (credit.expires_at, credit.redeemable))
+            .collect::<Vec<_>>(),
+        [(at(2), true), (at(5), false), (at(9), false)]
+    );
+}
+
 const LOGIN: &str = r#"{"code":0,"data":{"access_token":"admin-jwt","expires_in":3600}}"#;
 
 fn claim_provider() -> (Sub2ApiProvider, tempfile::TempDir) {
@@ -2222,7 +2252,7 @@ fn a_codex_reset_is_claimed_only_while_it_is_the_earliest_credit() {
     let (provider, _directory) = claim_provider();
     let config = admin_config(base_url, super::Sub2ApiUpstream::Codex);
 
-    let outcome = provider.claim_reset_credit_with(&config, "1", Some(earliest), None, "request-1");
+    let outcome = provider.claim_reset_with(&config, "1", Some(earliest), None, "request-1");
     worker.join().unwrap();
     assert_eq!(outcome, ResetClaimOutcome::Success);
     let lines = request_lines(&requests);
@@ -2237,7 +2267,7 @@ fn a_codex_reset_is_claimed_only_while_it_is_the_earliest_credit() {
     let (provider, _directory) = claim_provider();
     let config = admin_config(base_url, super::Sub2ApiUpstream::Codex);
     let later = earliest + chrono::Duration::days(3);
-    let outcome = provider.claim_reset_credit_with(&config, "1", Some(later), None, "request-2");
+    let outcome = provider.claim_reset_with(&config, "1", Some(later), None, "request-2");
     worker.join().unwrap();
     assert_eq!(outcome, ResetClaimOutcome::NoCredit);
     assert_eq!(request_lines(&requests).len(), 2);
@@ -2254,7 +2284,7 @@ fn a_lost_codex_reset_answer_is_uncertain() {
     ]);
     let (provider, _directory) = claim_provider();
     let config = admin_config(base_url, super::Sub2ApiUpstream::Codex);
-    let outcome = provider.claim_reset_credit_with(&config, "1", Some(earliest), None, "request-1");
+    let outcome = provider.claim_reset_with(&config, "1", Some(earliest), None, "request-1");
     worker.join().unwrap();
     assert_eq!(outcome, ResetClaimOutcome::Uncertain);
 }
@@ -2272,7 +2302,7 @@ fn a_claude_reset_is_redeemed_once_under_the_claims_idempotency_key() {
     ]);
     let (provider, _directory) = claim_provider();
     let config = admin_config(base_url, super::Sub2ApiUpstream::Claude);
-    let outcome = provider.claim_reset_credit_with(
+    let outcome = provider.claim_reset_with(
         &config,
         "7",
         Some(full),
@@ -2292,7 +2322,7 @@ fn a_claude_reset_is_redeemed_once_under_the_claims_idempotency_key() {
     let (base_url, requests, worker) = serve_sequence(vec![LOGIN.into(), credits.into()]);
     let (provider, _directory) = claim_provider();
     let config = admin_config(base_url, super::Sub2ApiUpstream::Claude);
-    let outcome = provider.claim_reset_credit_with(
+    let outcome = provider.claim_reset_with(
         &config,
         "7",
         Some(fable),

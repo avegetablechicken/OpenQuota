@@ -16,18 +16,9 @@ macro_rules! app_error {
 
 type CodexError = ();
 
-mod models {
-    /// The production enum, stubbed: the module under test names it from `models`.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ResetClaimOutcome {
-        Success,
-        NothingToReset,
-        NoCredit,
-        Cooldown,
-        Uncertain,
-        Failed,
-    }
-}
+// The production types, which depend on nothing else in the crate.
+#[path = "../src/models.rs"]
+mod models;
 
 mod auth {
     #[derive(Clone)]

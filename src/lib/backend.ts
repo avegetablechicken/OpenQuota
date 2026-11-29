@@ -45,34 +45,17 @@ export function refreshProviderUsage(providerId: string) {
   return invoke<UsageViewState>('refresh_provider_usage', { providerId });
 }
 
-export function claimCodexResetCredit(expiresAt: string, redeemRequestId: string) {
-  return invoke<ResetClaimOutcome>('claim_codex_reset_credit', { expiresAt, redeemRequestId });
-}
-
-export function claimClaudeResetCredit(
-  expiresAt: string | null,
-  kind: ResetCreditKind | null,
-  claimAccount: string,
-  redeemRequestId: string,
-) {
-  return invoke<ResetClaimOutcome>('claim_claude_reset_credit', {
-    expiresAt,
-    kind,
-    claimAccount,
-    redeemRequestId,
-  });
-}
-
-export function claimUpstreamResetCredit(
+/** Claims a reset credit a card offered, through the provider that offered it. */
+export function claimResetCredit(
   providerId: string,
-  accountId: string,
+  account: string | null,
   expiresAt: string | null,
   kind: ResetCreditKind | null,
   redeemRequestId: string,
 ) {
-  return invoke<ResetClaimOutcome>('claim_upstream_reset_credit', {
+  return invoke<ResetClaimOutcome>('claim_reset_credit', {
     providerId,
-    accountId,
+    account,
     expiresAt,
     kind,
     redeemRequestId,
