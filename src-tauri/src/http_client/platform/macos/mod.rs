@@ -44,9 +44,9 @@ use system_configuration::{
     },
 };
 
-use bypass::BypassRules;
 #[cfg(test)]
 use bypass::HostMatch;
+use bypass::{is_loopback, BypassRules};
 #[cfg(test)]
 use pac::pac_decision_from_result;
 use pac::{pac_source, PacDecision, PacResolver, PacSource};
@@ -293,6 +293,9 @@ impl DynamicSystemProxyResolver {
         url: &Url,
         load: impl FnOnce(&ProxyEndpoint) -> Option<ProxyCredentials>,
     ) -> Option<String> {
+        if is_loopback(url) {
+            return None;
+        }
         let resolver = {
             let mut cache = self.cache.lock().ok()?;
             if cache
@@ -731,6 +734,34 @@ mod tests {
             Some("http://environment:8080/".into())
         );
         assert_eq!(resolver.proxy_for_url(&url("https://bypass.example")), None);
+    }
+
+    #[test]
+    fn system_proxy_never_routes_loopback() {
+        let system = dynamic_system(SystemProxyResolver {
+            pac: None,
+            fallback: Some(StaticProxyConfig {
+                bypass: BypassRules::default(),
+                http: Some("http://system-http:8080/".into()),
+                https: Some("http://system-https:8443/".into()),
+            }),
+            bypass: BypassRules::default(),
+            credentials: CredentialCache::default(),
+        });
+
+        for target in [
+            "http://127.0.0.1:8080",
+            "http://127.1.2.3",
+            "https://localhost:8443",
+            "http://LOCALHOST.",
+            "http://[::1]:8080",
+        ] {
+            assert_eq!(system.proxy_for_url(&url(target)), None, "{target}");
+        }
+        assert_eq!(
+            system.proxy_for_url(&url("http://localhost.example")),
+            Some("http://system-http:8080/".into())
+        );
     }
 
     #[test]

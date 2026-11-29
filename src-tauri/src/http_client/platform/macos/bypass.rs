@@ -121,6 +121,21 @@ impl BypassRules {
     }
 }
 
+/// Loopback never leaves this machine, so a system proxy (or PAC script) is never
+/// consulted for it. Explicit provider proxies bypass the same hosts.
+pub(super) fn is_loopback(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+        .trim_end_matches('.');
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 fn parse_ip_network(value: &str) -> Option<IpNet> {
     if let Ok(network) = value.parse::<IpNet>() {
         return Some(network);
