@@ -99,7 +99,11 @@ pub(crate) fn card_history<E: From<FoldInUnavailable>>(
     scan_native: impl FnOnce(&mut DailyUsageAccumulator) -> Result<bool, E>,
 ) -> Result<ScannedUsage, E> {
     let mut accumulator = DailyUsageAccumulator::default();
-    let native_contributed = scan_native(&mut accumulator)?;
+    let native_client = clients
+        .iter()
+        .find(|client| client.native_card() == Some(card.id))
+        .map_or(card.name, |client| client.name());
+    let native_contributed = accumulator.with_source(native_client, scan_native)?;
     Ok(history(
         clients,
         context,
@@ -160,7 +164,9 @@ fn fold(
         failed: false,
     };
     for client in fold_order(clients, card.id) {
-        match client.fold_into(context, card.id, accumulator) {
+        match accumulator.with_source(client.name(), |accumulator| {
+            client.fold_into(context, card.id, accumulator)
+        }) {
             Ok(sources) => folded.sources.extend(sources),
             Err(error) => {
                 folded.failed = true;

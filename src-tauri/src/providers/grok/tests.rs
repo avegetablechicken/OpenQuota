@@ -334,6 +334,7 @@ fn local_scan_failure_keeps_cached_history_and_live_limits() {
         build_provider(&directory, server.client(), valid_auth(), bad_log_path);
     let cached_usage = UsageHistory {
         today: Some(UsagePeriod {
+            source_breakdown: Vec::new(),
             tokens: 42,
             estimated_cost_usd: Some(0.5),
             cost_estimated: true,

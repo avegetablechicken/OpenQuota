@@ -195,6 +195,9 @@ pub enum QuotaFormat {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UsagePeriod {
+    /// Local CLI/agent contributions; absent in older caches and account-only reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_breakdown: Vec<UsageSource>,
     pub tokens: u64,
     pub estimated_cost_usd: Option<f64>,
     #[serde(default = "default_true")]
@@ -204,6 +207,16 @@ pub struct UsagePeriod {
     pub model_breakdown: Option<ModelUsageBreakdown>,
     #[serde(default)]
     pub unknown_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSource {
+    pub source: String,
+    pub tokens: u64,
+    pub estimated_cost_usd: Option<f64>,
+    pub cost_estimated: bool,
+    pub estimate_complete: bool,
 }
 
 fn default_true() -> bool {

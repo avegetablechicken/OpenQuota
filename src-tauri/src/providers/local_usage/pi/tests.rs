@@ -45,6 +45,35 @@ fn parsed_line(line: &str) -> Option<PiUsageEvent> {
     parse_line(line, PiUsageSource::Pi)
 }
 
+#[test]
+fn source_breakdown_separates_pi_from_oh_my_pi_for_the_same_upstream() {
+    let events = vec![
+        parse_line(
+            &line("pi", "anthropic", "claude-sonnet-4-6", "1.5"),
+            PiUsageSource::Pi,
+        )
+        .unwrap(),
+        parse_line(
+            &line("omp", "anthropic", "claude-sonnet-4-6", "2.5"),
+            PiUsageSource::OhMyPi,
+        )
+        .unwrap(),
+    ];
+    let mut accumulator = DailyUsageAccumulator::default();
+    accumulator.with_source("pi/oh-my-pi", |accumulator| {
+        aggregate_into(&events, "claude", now(), &pricing(), accumulator)
+    });
+    let period = accumulator.build(now(), "test").last_30_days.unwrap();
+    assert_eq!(period.tokens, 404);
+    assert_eq!(period.source_breakdown.len(), 2);
+    let sources = period.source_breakdown;
+    assert_eq!(sources[0].source, "oh-my-pi");
+    assert_eq!(sources[0].tokens, 202);
+    assert_eq!(sources[0].estimated_cost_usd, Some(2.5));
+    assert_eq!(sources[1].source, "pi");
+    assert_eq!(sources[1].estimated_cost_usd, Some(1.5));
+}
+
 fn pricing() -> ModelPricing {
     ModelPricing::new(
         PricingSupplement::default(),

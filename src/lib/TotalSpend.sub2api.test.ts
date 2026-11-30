@@ -302,13 +302,134 @@ describe('TotalSpend Sub2API labels', () => {
     const [priced, unpriced] = screen.getAllByRole('tooltip', { hidden: true });
     await fireEvent.pointerEnter(arcs[0]);
     expect(priced).toHaveClass('spend-billing-tooltip--open');
-    expect(priced).toHaveTextContent(/^deepseek-flash ≈ \$3\.00 · 1,100 tokens$/);
+    expect(priced).toHaveTextContent(/^deepseek-flash ≈ \$3\.00$/);
     await fireEvent.pointerLeave(arcs[0]);
     await fireEvent.pointerEnter(arcs[1]);
     expect(priced).not.toHaveClass('spend-billing-tooltip--open');
     expect(unpriced).toHaveClass('spend-billing-tooltip--open');
-    expect(unpriced).toHaveTextContent(/^deepseek-flash Unpriced · 700 tokens$/);
+    expect(unpriced).toHaveTextContent(/^deepseek-flash Cost unavailable$/);
     expect(unpriced).not.toHaveTextContent('$');
+  });
+
+  it.each(['tokens', 'cost', 'costPerMillion'] as const)(
+    'shows the hovered upstream’s CLI/agent contributions for %s',
+    async (metric) => {
+      const history = usage(1_000_000);
+      history.last30Days = {
+        ...history.last30Days!,
+        estimatedCostUsd: 3,
+        costEstimated: true,
+        sourceBreakdown: [
+          {
+            source: 'Claude Code',
+            tokens: 250_000,
+            estimatedCostUsd: 0,
+            costEstimated: false,
+            estimateComplete: true,
+          },
+          {
+            source: 'Codex CLI',
+            tokens: 750_000,
+            estimatedCostUsd: 3,
+            costEstimated: true,
+            estimateComplete: true,
+          },
+        ],
+      };
+      const props = {
+        providers: [{ id: 'codex', usageHistories: { localDevice: history, account: history } }],
+        settings: { ...settings, totalSpendMetric: metric },
+        catalog: new ProviderCatalogIndex(catalog),
+        viewMode: 'all' as const,
+        onViewModeChange: vi.fn(),
+        onChange: vi.fn(),
+        onShare: vi.fn(),
+      };
+      const view = render(TotalSpend, props);
+      const local = screen.getByRole('region', { name: 'Local Device Spend' });
+      const account = screen.getByRole('region', { name: 'Accounts Spend' });
+      const arc = local.querySelector('.spend-ring__segment')!;
+      const tooltip = local.querySelector('[role="tooltip"]')!;
+      Object.defineProperties(tooltip, {
+        offsetWidth: { value: 120 },
+        offsetHeight: { value: 40 },
+      });
+      expect(account.querySelector('[role="tooltip"]')).toBeNull();
+      expect(tooltip).not.toHaveClass('spend-billing-tooltip--open');
+      await fireEvent(arc, new MouseEvent('pointerenter', { clientX: 64, clientY: 100 }));
+      expect(tooltip).toHaveClass('spend-billing-tooltip--open');
+      expect(tooltip).toHaveStyle({ left: '76px', top: '80px' });
+      expect(tooltip).not.toHaveTextContent('CLI / Agent');
+      expect(tooltip).toHaveTextContent(
+        metric === 'tokens'
+          ? 'codex 750,000 tokens'
+          : metric === 'cost'
+            ? 'codex ≈ $3.00'
+            : 'codex ≈ $4.00/MTok',
+      );
+      expect(tooltip).toHaveTextContent(
+        metric === 'tokens'
+          ? 'claude code 250,000 tokens'
+          : metric === 'cost'
+            ? 'claude code $0.00'
+            : 'claude code $0.00/MTok',
+      );
+      expect(tooltip).not.toHaveTextContent(metric === 'tokens' ? '$' : 'tokens');
+      await fireEvent.pointerLeave(arc);
+      expect(tooltip).not.toHaveClass('spend-billing-tooltip--open');
+      const label = local.querySelector('.spend-legend button')!;
+      await fireEvent.focus(label);
+      expect(tooltip).toHaveClass('spend-billing-tooltip--open');
+      await fireEvent.blur(label);
+      expect(tooltip).not.toHaveClass('spend-billing-tooltip--open');
+      await fireEvent.pointerEnter(arc);
+      await view.rerender({
+        ...props,
+        settings: { ...props.settings, totalSpendPeriod: 'yesterday' },
+      });
+      expect(document.querySelector('.spend-billing-tooltip--open')).toBeNull();
+      await view.rerender(props);
+      expect(document.querySelector('.spend-billing-tooltip--open')).toBeNull();
+    },
+  );
+
+  it('labels missing and partial source costs without inventing a cost-per-token rate', async () => {
+    const history = usage(1_000);
+    history.last30Days = {
+      ...history.last30Days!,
+      estimatedCostUsd: 1,
+      estimateComplete: false,
+      sourceBreakdown: [
+        {
+          source: 'pi',
+          tokens: 600,
+          estimatedCostUsd: 1,
+          costEstimated: true,
+          estimateComplete: false,
+        },
+        {
+          source: 'oh-my-pi',
+          tokens: 400,
+          estimatedCostUsd: null,
+          costEstimated: false,
+          estimateComplete: false,
+        },
+      ],
+    };
+    render(TotalSpend, {
+      providers: [{ id: 'codex', usageHistories: { localDevice: history } }],
+      settings: { ...settings, totalSpendMetric: 'cost' },
+      catalog: new ProviderCatalogIndex(catalog),
+      viewMode: 'localDevice',
+      onViewModeChange: vi.fn(),
+      onChange: vi.fn(),
+      onShare: vi.fn(),
+    });
+    await fireEvent.pointerEnter(document.querySelector('.spend-ring__segment')!);
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip).toHaveTextContent('pi ≈ $1.00 (partial)');
+    expect(tooltip).toHaveTextContent('oh-my-pi Cost unavailable');
+    expect(tooltip).not.toHaveTextContent('/MTok');
   });
 
   it('closes a billing tooltip when the period changes under the pointer', async () => {

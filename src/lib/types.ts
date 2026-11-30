@@ -59,12 +59,21 @@ export interface ProviderNotice {
 }
 
 export interface UsagePeriod {
+  sourceBreakdown?: UsageSource[];
   tokens: number;
   estimatedCostUsd: number | null;
   costEstimated: boolean;
   estimateComplete: boolean;
   modelBreakdown?: ModelUsageBreakdown | null;
   unknownModels?: string[];
+}
+
+export interface UsageSource {
+  source: string;
+  tokens: number;
+  estimatedCostUsd: number | null;
+  costEstimated: boolean;
+  estimateComplete: boolean;
 }
 
 export interface ModelUsageEntry {

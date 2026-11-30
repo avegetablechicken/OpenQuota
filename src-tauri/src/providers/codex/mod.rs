@@ -682,6 +682,7 @@ mod account_tests {
         let storage = Storage::open(&directory.path().join("openquota.db")).unwrap();
         let cached = UsageHistory {
             last_30_days: Some(UsagePeriod {
+                source_breakdown: Vec::new(),
                 tokens: 123,
                 estimated_cost_usd: None,
                 cost_estimated: false,

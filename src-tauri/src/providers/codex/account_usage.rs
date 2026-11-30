@@ -105,6 +105,7 @@ fn map_account_usage(response: &UsageResponse, now: DateTime<Utc>) -> Option<Usa
 
 fn usage_period(tokens: u64) -> Option<UsagePeriod> {
     (tokens > 0).then_some(UsagePeriod {
+        source_breakdown: Vec::new(),
         tokens,
         estimated_cost_usd: None,
         cost_estimated: false,

@@ -80,7 +80,9 @@ impl OpenCodeUsageScanner {
         };
         let mut warnings = scan.warnings;
         let mut accumulator = DailyUsageAccumulator::default();
-        aggregate_into(&scan.records, now, pricing, &mut accumulator);
+        accumulator.with_source("OpenCode", |accumulator| {
+            aggregate_into(&scan.records, now, pricing, accumulator)
+        });
         warnings.extend(accumulator.warnings());
         Ok(Some(OpenCodeUsageScan {
             usage: accumulator.build(now, USAGE_SOURCE_NOTE),

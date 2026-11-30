@@ -18,6 +18,7 @@ const contracts = [
   'StatusMetric',
   'ProviderNotice',
   'UsagePeriod',
+  'UsageSource',
   'ModelUsageEntry',
   'ModelUsageVariant',
   'ModelUsageBreakdown',

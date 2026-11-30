@@ -95,6 +95,7 @@ impl Total {
 
     fn period(self, breakdown: Option<ModelUsageBreakdown>) -> UsagePeriod {
         UsagePeriod {
+            source_breakdown: Vec::new(),
             tokens: self.tokens,
             estimated_cost_usd: self.amount,
             cost_estimated: false,

@@ -308,14 +308,20 @@ fn aggregate_into(
 ) -> PiUsageSources {
     let mut contributed = PiUsageSources::default();
     for event in events.iter().filter(|event| event.card_id == card_id) {
-        let landed = card_usage::record(
-            [observation(event)],
-            card_id,
-            card_id,
-            now,
-            pricing,
-            accumulator,
-        );
+        let source = match event.source {
+            PiUsageSource::Pi => "pi",
+            PiUsageSource::OhMyPi => "oh-my-pi",
+        };
+        let landed = accumulator.with_source_if_tracking(source, |accumulator| {
+            card_usage::record(
+                [observation(event)],
+                card_id,
+                card_id,
+                now,
+                pricing,
+                accumulator,
+            )
+        });
         if landed.own_series || landed.others {
             mark_source(&mut contributed, event.source);
         }

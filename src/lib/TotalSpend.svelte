@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { computeFixedPopoverTop } from './floatingPosition';
+  import { clampFixedPopoverTop, computeFixedPopoverTop } from './floatingPosition';
   import Icon from './Icon.svelte';
   import { springMotion } from './motion';
   import { sub2ApiUpstreams } from './sub2ApiUpstreams';
@@ -24,7 +24,7 @@
     UNPRICED_OTHERS_SPEND_ID,
     providerSpendColorVariable,
   } from './providerIconPaths';
-  import type { AppSettings, UsageHistories, UsageViewMode } from './types';
+  import type { AppSettings, UsageHistories, UsagePeriod, UsageViewMode } from './types';
 
   interface Props {
     providers: Array<{ id: string; usageHistories: UsageHistories }>;
@@ -127,33 +127,67 @@
   }
   function billingLines(slice: SpendSlice) {
     const lines: string[] = [];
+    const metric = settings.totalSpendMetric;
     for (const row of slice.otherBilling ?? []) {
       const name = 'model' in row ? row.model : providerDisplayName(row.providerId);
-      const amounts = [];
-      if (slice.id !== UNPRICED_OTHERS_SPEND_ID && row.estimatedCostUsd !== null) {
-        const amount = billingAmount(row.estimatedCostUsd);
-        const rate =
-          settings.totalSpendMetric === 'costPerMillion' && row.pricedTokens > 0
-            ? ` · ${billingAmount((row.estimatedCostUsd * 1_000_000) / row.pricedTokens)}/MTok`
-            : '';
-        amounts.push(
-          `${row.costEstimated ? '≈ ' : ''}${amount} · ${formatSpendValue(row.pricedTokens, 'tokens', 'full')} tokens${rate}`,
-        );
+      if (metric === 'tokens') {
+        lines.push(`${name}\n${formatSpendValue(row.tokens, 'tokens', 'full')} tokens`);
+      } else if (slice.id === UNPRICED_OTHERS_SPEND_ID) {
+        if (row.tokens > row.pricedTokens) {
+          lines.push(
+            `${name}\n${metric === 'cost' ? 'Cost unavailable' : 'Cost/MTok unavailable'}`,
+          );
+        }
+      } else if (row.estimatedCostUsd !== null) {
+        const value =
+          metric === 'cost'
+            ? row.estimatedCostUsd
+            : row.pricedTokens > 0
+              ? (row.estimatedCostUsd * 1_000_000) / row.pricedTokens
+              : null;
+        const amount =
+          value === null
+            ? 'Cost/MTok unavailable'
+            : `${row.costEstimated ? '≈ ' : ''}${billingAmount(value)}${metric === 'costPerMillion' ? '/MTok' : ''}`;
+        lines.push(`${name}\n${amount}`);
       }
-      const unpriced = row.tokens - row.pricedTokens;
-      if (
-        unpriced > 0 &&
-        (slice.id === UNPRICED_OTHERS_SPEND_ID || settings.totalSpendMetric === 'tokens')
-      ) {
-        amounts.push(`Unpriced · ${formatSpendValue(unpriced, 'tokens', 'full')} tokens`);
-      }
-      if (amounts.length) lines.push([name, ...amounts].join('\n'));
     }
     return lines;
   }
+  function selectedUsageValue(row: UsagePeriod) {
+    const metric = settings.totalSpendMetric;
+    if (metric === 'tokens') return row.tokens;
+    if (metric === 'cost') return row.estimatedCostUsd;
+    return row.estimateComplete && row.tokens > 0 && row.estimatedCostUsd !== null
+      ? (row.estimatedCostUsd * 1_000_000) / row.tokens
+      : null;
+  }
+  function usageAmount(row: UsagePeriod) {
+    const metric = settings.totalSpendMetric;
+    const value = selectedUsageValue(row);
+    if (metric === 'tokens') return `${formatSpendValue(row.tokens, 'tokens', 'full')} tokens`;
+    if (value === null) return `${metric === 'cost' ? 'Cost' : 'Cost/MTok'} unavailable`;
+    return `${row.costEstimated ? '≈ ' : ''}${billingAmount(value)}${metric === 'costPerMillion' ? '/MTok' : ''}${row.estimateComplete ? '' : ' (partial)'}`;
+  }
+  function sourceLines(slice: SpendSlice) {
+    const rows = [...(slice.period.sourceBreakdown ?? [])];
+    rows.sort((a, b) => {
+      return (
+        (selectedUsageValue(b) ?? -1) - (selectedUsageValue(a) ?? -1) ||
+        a.source.localeCompare(b.source)
+      );
+    });
+    return rows.map((row) => {
+      const source = row.source.trim().toLowerCase();
+      const name = source === 'grok cli' ? 'grok build' : source.replace(/\s+cli$/, '');
+      return `${name}\n${usageAmount(row)}`;
+    });
+  }
   let hoveredBilling = $state<string | null>(null);
+  let hoveredPoint = $state<{ x: number; y: number } | null>(null);
   let legendBilling = $state<string | null>(null);
   let billingTooltipTop = $state(8);
+  let billingTooltipLeft = $state(8);
   let legendHideTimer: ReturnType<typeof setTimeout> | undefined;
   const openBillingKey = $derived(hoveredBilling ?? legendBilling);
   const billingRowNodes = new Map<string, HTMLElement>();
@@ -204,6 +238,7 @@
   function dismissBillingTooltips() {
     clearLegendHideTimer();
     hoveredBilling = null;
+    hoveredPoint = null;
     legendBilling = null;
   }
 
@@ -211,8 +246,22 @@
     const row = billingRowNodes.get(key);
     const tip = billingTooltipNodes.get(key);
     if (!row) return;
-    const rect = row.getBoundingClientRect();
     const height = tip && tip.offsetHeight > 0 ? tip.offsetHeight : 96;
+    const width = tip && tip.offsetWidth > 0 ? tip.offsetWidth : 260;
+    const maxLeft = Math.max(8, window.innerWidth - 8 - width);
+    if (hoveredBilling === key && hoveredPoint) {
+      const right = hoveredPoint.x + 12;
+      const left = right + width <= window.innerWidth - 8 ? right : hoveredPoint.x - 12 - width;
+      billingTooltipLeft = Math.round(Math.max(8, Math.min(left, maxLeft)));
+      billingTooltipTop = clampFixedPopoverTop(
+        hoveredPoint.y - height / 2,
+        height,
+        window.innerHeight,
+      );
+      return;
+    }
+    const rect = row.getBoundingClientRect();
+    billingTooltipLeft = Math.round(Math.max(8, Math.min(rect.left, maxLeft)));
     billingTooltipTop = computeFixedPopoverTop(rect, height, window.innerHeight, {
       preferred: 'below',
       gap: 4,
@@ -314,7 +363,12 @@
               <path
                 role="presentation"
                 class="spend-ring__segment"
-                onpointerenter={() => (hoveredBilling = segmentKey)}
+                onpointerenter={(event) => {
+                  clearLegendHideTimer();
+                  legendBilling = null;
+                  hoveredPoint = { x: event.clientX, y: event.clientY };
+                  hoveredBilling = segmentKey;
+                }}
                 onpointerleave={() => {
                   if (hoveredBilling === segmentKey) hoveredBilling = null;
                 }}
@@ -332,12 +386,15 @@
         <div class="spend-legend">
           {#each projection.slices as provider (provider.id)}
             {@const billingKey = billingKeyFor(projection.scope, provider.id)}
-            {@const tooltipId = provider.otherBilling
-              ? `${chartId}-${projection.scope}-${provider.id}`
-              : undefined}
+            {@const hasSources =
+              projection.scope === 'localDevice' && !!provider.period.sourceBreakdown?.length}
+            {@const tooltipId =
+              provider.otherBilling || hasSources
+                ? `${chartId}-${projection.scope}-${provider.id}`
+                : undefined}
             <div
               class="spend-legend__row"
-              class:spend-legend__billing={provider.otherBilling}
+              class:spend-legend__billing={!!tooltipId}
               use:registerNode={{ map: billingRowNodes, key: billingKey }}
             >
               {#if tooltipId}
@@ -363,17 +420,23 @@
                 aria-hidden={provider.showValue === false ? 'true' : undefined}
                 >{display(provider.value)}</strong
               >
-              {#if provider.otherBilling}
+              {#if tooltipId}
                 <div
                   id={tooltipId}
                   role="tooltip"
                   class="spend-billing-tooltip"
                   class:spend-billing-tooltip--open={openBillingKey === billingKey}
-                  style={`top:${billingTooltipTop}px`}
+                  class:spend-billing-tooltip--from-segment={hoveredBilling === billingKey}
+                  style={`top:${billingTooltipTop}px;left:${billingTooltipLeft}px`}
                   use:registerNode={{ map: billingTooltipNodes, key: billingKey }}
                   onmouseenter={() => openLegendBilling(billingKey)}
                   onmouseleave={() => scheduleLegendBillingHide(billingKey)}
                 >
+                  {#if hasSources}
+                    {#each sourceLines(provider) as line, index (index)}
+                      <div>{line}</div>
+                    {/each}
+                  {/if}
                   {#each billingLines(provider) as line, index (index)}
                     <div>{line}</div>
                   {/each}
@@ -623,7 +686,6 @@
     .spend-billing-tooltip {
       display: none;
       position: fixed;
-      right: 8px;
       z-index: 100;
       width: max-content;
       max-width: min(260px, calc(100vw - 16px));
@@ -644,6 +706,10 @@
     .spend-billing-tooltip--open {
       display: grid;
       gap: 5px;
+    }
+
+    .spend-billing-tooltip--from-segment {
+      pointer-events: none;
     }
 
     .spend-legend__row i {

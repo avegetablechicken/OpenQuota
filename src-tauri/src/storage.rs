@@ -697,6 +697,7 @@ mod tests {
             notices: Vec::new(),
             usage_histories: crate::models::UsageHistories::local_device(UsageHistory {
                 today: Some(UsagePeriod {
+                    source_breakdown: Vec::new(),
                     tokens: 42,
                     estimated_cost_usd: Some(0.12),
                     cost_estimated: true,

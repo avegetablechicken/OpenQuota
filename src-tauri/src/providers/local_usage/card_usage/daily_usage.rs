@@ -8,7 +8,7 @@ use chrono::{DateTime, Days, Local, NaiveDate, Utc};
 use crate::{
     models::{
         DailyUsage, ModelUsageBreakdown, ModelUsageEntry, ModelUsageVariant, OtherModelUsage,
-        OtherUsageHistory, OtherUsagePeriod, UsageHistory, UsagePeriod,
+        OtherUsageHistory, OtherUsagePeriod, UsageHistory, UsagePeriod, UsageSource,
     },
     providers::local_usage::session_model::{unverified_inheritance_warning, SessionModelCli},
 };
@@ -18,6 +18,8 @@ use crate::{
 /// into the separate Others bucket.
 #[derive(Default)]
 pub struct DailyUsageAccumulator {
+    source: Option<String>,
+    source_days: BTreeMap<NaiveDate, BTreeMap<String, UsageSource>>,
     days: BTreeMap<NaiveDate, DayAccumulator>,
     unknown_models_by_day: BTreeMap<NaiveDate, HashSet<String>>,
     other_days: BTreeMap<NaiveDate, BTreeMap<String, OtherModelUsage>>,
@@ -135,6 +137,84 @@ impl ModelAccumulator {
 }
 
 impl DailyUsageAccumulator {
+    /// Attribute a scan to its actual client, independently of the receiving upstream Card.
+    pub(crate) fn with_source<T>(
+        &mut self,
+        source: &str,
+        record: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = self.source.replace(source.to_owned());
+        let result = record(self);
+        self.source = previous;
+        result
+    }
+
+    /// A scanner shared by several clients can refine the enclosing scan's attribution.
+    pub(crate) fn with_source_if_tracking<T>(
+        &mut self,
+        source: &str,
+        record: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        if self.source.is_some() {
+            self.with_source(source, record)
+        } else {
+            record(self)
+        }
+    }
+
+    fn record_source(
+        &mut self,
+        date: NaiveDate,
+        tokens: u64,
+        cost: Option<f64>,
+        estimated: bool,
+        complete: bool,
+    ) {
+        let Some(source) = &self.source else { return };
+        let usage = self
+            .source_days
+            .entry(date)
+            .or_default()
+            .entry(source.clone())
+            .or_insert_with(|| UsageSource {
+                source: source.clone(),
+                tokens: 0,
+                estimated_cost_usd: None,
+                cost_estimated: false,
+                estimate_complete: true,
+            });
+        usage.tokens = usage.tokens.saturating_add(tokens);
+        if let Some(cost) = cost {
+            *usage.estimated_cost_usd.get_or_insert(0.0) += cost;
+            usage.cost_estimated |= estimated;
+        }
+        usage.estimate_complete &= complete;
+    }
+
+    fn source_breakdown(&self, dates: &[NaiveDate]) -> Vec<UsageSource> {
+        let mut sources = BTreeMap::<String, UsageSource>::new();
+        for usage in dates
+            .iter()
+            .filter_map(|date| self.source_days.get(date))
+            .flat_map(|day| day.values())
+        {
+            if let Some(total) = sources.get_mut(&usage.source) {
+                total.tokens = total.tokens.saturating_add(usage.tokens);
+                if let Some(cost) = usage.estimated_cost_usd {
+                    *total.estimated_cost_usd.get_or_insert(0.0) += cost;
+                }
+                total.cost_estimated |= usage.cost_estimated;
+                total.estimate_complete &= usage.estimate_complete;
+            } else {
+                sources.insert(usage.source.clone(), usage.clone());
+            }
+        }
+        sources
+            .into_values()
+            .filter(|usage| usage.tokens > 0 || usage.estimated_cost_usd.is_some())
+            .collect()
+    }
+
     /// Nothing was recorded: no usage, no Others and no unknown-model marker.
     pub fn is_empty(&self) -> bool {
         self.days.is_empty() && self.unknown_models_by_day.is_empty() && self.other_days.is_empty()
@@ -201,6 +281,7 @@ impl DailyUsageAccumulator {
         variant: Option<&str>,
         cost_estimated: bool,
     ) {
+        self.record_source(date, tokens, Some(cost), cost_estimated, true);
         let family = normalized_model_name(family);
         let day = self.days.entry(date).or_default();
         day.tokens = day.tokens.saturating_add(tokens);
@@ -254,6 +335,7 @@ impl DailyUsageAccumulator {
             self.add_unknown_model(date, variant);
             return;
         }
+        self.record_source(date, tokens, None, false, false);
         let family = normalized_model_name(family);
         let variant = normalized_model_name(variant);
         let day = self.days.entry(date).or_default();
@@ -268,6 +350,7 @@ impl DailyUsageAccumulator {
     pub(super) fn add_unknown_model(&mut self, date: NaiveDate, model: &str) {
         let model = model.trim();
         if !model.is_empty() {
+            self.record_source(date, 0, None, false, false);
             self.unknown_models_by_day
                 .entry(date)
                 .or_default()
@@ -352,6 +435,13 @@ impl DailyUsageAccumulator {
             .range(since..=today)
             .filter(|(_, day)| has_usage(day))
             .map(|(date, _)| *date)
+            .chain(
+                self.unknown_models_by_day
+                    .range(since..=today)
+                    .map(|(date, _)| *date),
+            )
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect::<Vec<_>>();
         let mut unknown_models = self
             .unknown_models_by_day
@@ -443,6 +533,7 @@ impl DailyUsageAccumulator {
         let mut unknown_models = unknown_models.into_iter().collect::<Vec<_>>();
         unknown_models.sort();
         Some(UsagePeriod {
+            source_breakdown: self.source_breakdown(dates),
             tokens: total.tokens,
             estimated_cost_usd: total.has_cost.then_some(total.cost),
             cost_estimated: total.cost_estimated,
@@ -637,6 +728,80 @@ mod tests {
 
     fn day(year: i32, month: u32, day: u32) -> chrono::NaiveDate {
         chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    #[test]
+    fn source_breakdown_conserves_usage_and_scopes_cost_completeness_by_date() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 20, 12, 0, 0).unwrap();
+        let today = now.with_timezone(&chrono::Local).date_naive();
+        let yesterday = today - chrono::Duration::days(1);
+        let mut accumulator = DailyUsageAccumulator::default();
+        accumulator.with_source("Claude Code", |acc| {
+            acc.add(today, 300, 3.0, "claude-sonnet-4-6");
+            acc.add_exact(yesterday, 100, 1.0, "claude-sonnet-4-6");
+            // Others must not leak into this upstream's source breakdown.
+            acc.add_other(today, 9_000, Some(90.0), true, "foreign");
+            acc.add(today - chrono::Duration::days(30), 8_000, 80.0, "old");
+            acc.add(today + chrono::Duration::days(1), 7_000, 70.0, "future");
+        });
+        accumulator.with_source("OpenCode", |acc| {
+            acc.add_exact(today, 200, 0.0, "claude-sonnet-4-6");
+            acc.add_unpriced(yesterday, 50, "claude-future", "claude-future");
+            acc.add_partially_priced(yesterday, 100, 0.5, "claude-future", "claude-future", true);
+        });
+        let history = accumulator.build(now, "test");
+        for period in [&history.today, &history.yesterday, &history.last_30_days] {
+            let period = period.as_ref().unwrap();
+            assert_eq!(
+                period.tokens,
+                period
+                    .source_breakdown
+                    .iter()
+                    .map(|s| s.tokens)
+                    .sum::<u64>()
+            );
+            assert_eq!(
+                period.estimated_cost_usd.unwrap(),
+                period
+                    .source_breakdown
+                    .iter()
+                    .filter_map(|s| s.estimated_cost_usd)
+                    .sum::<f64>()
+            );
+        }
+        let today_sources = &history.today.unwrap().source_breakdown;
+        assert_eq!(today_sources[0].source, "Claude Code");
+        assert!(today_sources[0].cost_estimated);
+        assert_eq!(today_sources[1].source, "OpenCode");
+        assert_eq!(today_sources[1].estimated_cost_usd, Some(0.0));
+        assert!(!today_sources[1].cost_estimated);
+        assert!(today_sources[1].estimate_complete);
+        let month_sources = &history.last_30_days.unwrap().source_breakdown;
+        assert_eq!(month_sources[0].tokens, 400);
+        assert_eq!(month_sources[1].tokens, 350);
+        assert!(!month_sources[1].estimate_complete);
+        assert!(month_sources[1].cost_estimated);
+    }
+
+    #[test]
+    fn source_completeness_includes_unknown_only_days_and_preserves_unpriced_tokens() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 20, 12, 0, 0).unwrap();
+        let today = now.with_timezone(&chrono::Local).date_naive();
+        let mut accumulator = DailyUsageAccumulator::default();
+        accumulator.with_source("Codex CLI", |acc| {
+            acc.add(today, 100, 1.0, "known");
+            acc.add_unknown_model(today - chrono::Duration::days(2), "unknown");
+        });
+        accumulator.with_source("Gemini CLI", |acc| {
+            acc.add_unpriced(today, 200, "future", "future");
+        });
+        let history = accumulator.build(now, "test");
+        assert!(history.today.unwrap().source_breakdown[0].estimate_complete);
+        let sources = history.last_30_days.unwrap().source_breakdown;
+        assert!(!sources[0].estimate_complete);
+        assert_eq!(sources[1].tokens, 200);
+        assert_eq!(sources[1].estimated_cost_usd, None);
+        assert!(!sources[1].estimate_complete);
     }
 
     #[test]

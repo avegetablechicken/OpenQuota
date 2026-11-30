@@ -262,6 +262,7 @@ fn usage_period(
             .then_with(|| left.model.cmp(&right.model))
     });
     Some(UsagePeriod {
+        source_breakdown: Vec::new(),
         tokens,
         estimated_cost_usd: None,
         cost_estimated: false,
