@@ -432,6 +432,95 @@ describe('TotalSpend Sub2API labels', () => {
     expect(tooltip).not.toHaveTextContent('/MTok');
   });
 
+  it.each(['tokens', 'cost', 'costPerMillion'] as const)(
+    'shows only the saved API key contribution in admin Accounts for %s',
+    async (metric) => {
+      setSub2ApiTrack('sub2api', 'codex');
+      const history = usage(2_000_000);
+      history.last30Days = {
+        ...history.last30Days!,
+        estimatedCostUsd: 8,
+        sourceBreakdown: [
+          {
+            source: 'This API key',
+            tokens: 250_000,
+            estimatedCostUsd: 1,
+            costEstimated: false,
+            estimateComplete: true,
+          },
+          {
+            source: 'Codex CLI',
+            tokens: 1_750_000,
+            estimatedCostUsd: 7,
+            costEstimated: false,
+            estimateComplete: true,
+          },
+        ],
+        modelBreakdown: {
+          models: [{ model: 'model-detail', totalTokens: 2_000_000, costUsd: 8 }],
+          sourceNote: 'Account total',
+        },
+      };
+      history.yesterday = {
+        ...history.last30Days,
+        sourceBreakdown: [
+          {
+            source: 'This API key',
+            tokens: 125_000,
+            estimatedCostUsd: 1,
+            costEstimated: false,
+            estimateComplete: true,
+          },
+        ],
+      };
+      const props = {
+        providers: [{ id: 'sub2api', usageHistories: { account: history } }],
+        settings: { ...settings, totalSpendMetric: metric },
+        catalog: new ProviderCatalogIndex(catalog),
+        viewMode: 'account' as const,
+        onViewModeChange: vi.fn(),
+        onChange: vi.fn(),
+        onShare: vi.fn(),
+      };
+      const view = render(TotalSpend, props);
+      const arc = document.querySelector('.spend-ring__segment')!;
+      await fireEvent.pointerEnter(arc);
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip.textContent?.trim()).toBe(
+        metric === 'tokens'
+          ? 'This API key\n250,000 tokens'
+          : metric === 'cost'
+            ? 'This API key\n$1.00'
+            : 'This API key\n$4.00/MTok',
+      );
+      expect(tooltip).not.toHaveTextContent('codex');
+      expect(tooltip).not.toHaveTextContent('model-detail');
+      await view.rerender({
+        ...props,
+        settings: { ...props.settings, totalSpendPeriod: 'yesterday' },
+      });
+      expect(tooltip).not.toHaveClass('spend-billing-tooltip--open');
+      await fireEvent.pointerEnter(arc);
+      expect(tooltip.textContent?.trim()).toBe(
+        metric === 'tokens'
+          ? 'This API key\n125,000 tokens'
+          : metric === 'cost'
+            ? 'This API key\n$1.00'
+            : 'This API key\n$8.00/MTok',
+      );
+
+      // Even a stale admin snapshot must not expose this tooltip in subscription mode.
+      setSub2ApiTrack('sub2api', 'subscription');
+      await waitFor(() => expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull());
+      setSub2ApiTrack('sub2api', 'codex');
+      await view.rerender({
+        ...props,
+        providers: [{ id: 'sub2api', usageHistories: scopedUsage(2_000_000) }],
+      });
+      expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+    },
+  );
+
   it('closes a billing tooltip when the period changes under the pointer', async () => {
     const billing = {
       tokens: 1_000,

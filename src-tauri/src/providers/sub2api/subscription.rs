@@ -2,7 +2,10 @@ use super::reported::{AccountStatsDay, AccountStatsModel, ReportedUsage};
 use super::{
     classify_status, decode_response, transport_error, AccountStats, Sub2ApiClient, Sub2ApiError,
 };
-use crate::models::{MetricValueKind, ProviderSnapshot, QuotaFormat, QuotaWindow, UsageHistories};
+use crate::models::{
+    MetricValueKind, ProviderSnapshot, QuotaFormat, QuotaWindow, UsageHistories, UsageHistory,
+    UsagePeriod,
+};
 use chrono::{DateTime, Days, Local, Utc};
 use reqwest::StatusCode;
 use serde::{Deserialize, Deserializer};
@@ -16,6 +19,17 @@ struct UsageResponse {
     daily_usage: Option<Vec<AccountStatsDay>>,
     model_stats: Option<Vec<AccountStatsModel>>,
     usage: Option<KeyUsage>,
+}
+
+impl UsageResponse {
+    fn has_history(&self) -> bool {
+        self.daily_usage.is_some()
+            || self
+                .usage
+                .as_ref()
+                .and_then(|usage| usage.today.as_ref())
+                .is_some()
+    }
 }
 
 // Go encodes a present nil slice as null. Keep that explicit empty history distinct
@@ -158,12 +172,12 @@ impl Sub2ApiClient {
         catalog_icon(&list.data)
     }
 
-    pub(super) fn subscription_snapshot(
+    fn subscription_usage(
         &self,
         key: &str,
-        mut snapshot: ProviderSnapshot,
-    ) -> Result<ProviderSnapshot, Sub2ApiError> {
-        let today = snapshot.refreshed_at.with_timezone(&Local).date_naive();
+        now: DateTime<Utc>,
+    ) -> Result<UsageResponse, Sub2ApiError> {
+        let today = now.with_timezone(&Local).date_naive();
         let start = today - Days::new(29);
         let mut url = self.gateway_endpoint("usage")?;
         url.query_pairs_mut()
@@ -185,14 +199,58 @@ impl Sub2ApiClient {
             _ => {}
         }
         let usage: UsageResponse = decode_response("subscription", response)?;
-        let subscription = usage.subscription.ok_or(Sub2ApiError::NoSubscription)?;
-        if usage.daily_usage.is_none()
-            && usage
+        Ok(usage)
+    }
+
+    /// The saved key's own usage, using the same standard cost as admin account summaries.
+    pub(super) fn subscription_key_history(
+        &self,
+        key: &str,
+        now: DateTime<Utc>,
+    ) -> Result<UsageHistory, Sub2ApiError> {
+        let usage = self.subscription_usage(key, now)?;
+        if !usage.has_history() {
+            return Err(Sub2ApiError::InvalidResponse);
+        }
+        let complete_history = usage.daily_usage.is_some();
+        let mut history = AccountStats {
+            history: usage.daily_usage.unwrap_or_default(),
+            models: Vec::new(),
+        }
+        .into_standard_history(now);
+        if !complete_history {
+            history.today = usage
                 .usage
-                .as_ref()
-                .and_then(|usage| usage.today.as_ref())
-                .is_none()
-        {
+                .and_then(|usage| usage.today)
+                .map(|today| today.standard_period());
+        }
+        if complete_history {
+            // An explicitly returned daily history also reports zero usage on omitted days.
+            let zero = || UsagePeriod {
+                tokens: 0,
+                estimated_cost_usd: Some(0.0),
+                cost_estimated: false,
+                estimate_complete: true,
+                model_breakdown: None,
+                unknown_models: Vec::new(),
+                source_breakdown: Vec::new(),
+            };
+            history.today.get_or_insert_with(zero);
+            history.yesterday.get_or_insert_with(zero);
+            history.last_30_days.get_or_insert_with(zero);
+        }
+        Ok(history)
+    }
+
+    pub(super) fn subscription_snapshot(
+        &self,
+        key: &str,
+        mut snapshot: ProviderSnapshot,
+    ) -> Result<ProviderSnapshot, Sub2ApiError> {
+        let usage = self.subscription_usage(key, snapshot.refreshed_at)?;
+        let has_history = usage.has_history();
+        let subscription = usage.subscription.ok_or(Sub2ApiError::NoSubscription)?;
+        if !has_history {
             return Err(Sub2ApiError::InvalidResponse);
         }
         snapshot.plan = usage.plan;

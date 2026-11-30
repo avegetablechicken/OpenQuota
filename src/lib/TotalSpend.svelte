@@ -388,8 +388,15 @@
             {@const billingKey = billingKeyFor(projection.scope, provider.id)}
             {@const hasSources =
               projection.scope === 'localDevice' && !!provider.period.sourceBreakdown?.length}
+            {@const keyUsage =
+              projection.scope === 'account' &&
+              /^sub2api(?:@\d+)?$/.test(provider.id) &&
+              $sub2ApiUpstreams[provider.id] &&
+              $sub2ApiUpstreams[provider.id] !== 'subscription'
+                ? provider.period.sourceBreakdown?.find((row) => row.source === 'This API key')
+                : undefined}
             {@const tooltipId =
-              provider.otherBilling || hasSources
+              provider.otherBilling || hasSources || keyUsage
                 ? `${chartId}-${projection.scope}-${provider.id}`
                 : undefined}
             <div
@@ -432,6 +439,9 @@
                   onmouseenter={() => openLegendBilling(billingKey)}
                   onmouseleave={() => scheduleLegendBillingHide(billingKey)}
                 >
+                  {#if keyUsage}
+                    <div>{`This API key\n${usageAmount(keyUsage)}`}</div>
+                  {/if}
                   {#if hasSources}
                     {#each sourceLines(provider) as line, index (index)}
                       <div>{line}</div>

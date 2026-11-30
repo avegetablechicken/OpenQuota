@@ -47,6 +47,14 @@ pub(super) struct ReportedUsage {
 }
 
 impl ReportedUsage {
+    pub(super) fn standard_period(&self) -> UsagePeriod {
+        Total {
+            tokens: self.tokens,
+            amount: self.amount_for(CostBasis::Standard),
+        }
+        .period(None)
+    }
+
     pub(super) fn period(&self) -> UsagePeriod {
         Total {
             tokens: self.tokens,

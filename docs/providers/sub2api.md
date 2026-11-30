@@ -93,6 +93,13 @@ loading, then stops when the refresh completes or fails. Failures show an error.
 Each account keeps its own summary, and the connection total combines the active
 accounts. Requests use gzip when supported by the server.
 
+In **Accounts**, hovering the administrator connection's pie segment shows **This API key**
+when that connection also has saved **User subscription** settings. The two modes can use
+different entry points. This single row follows the selected period and metric. The key's history is read
+from `/v1/usage`, using standard `cost` to match the administrator totals. An unreadable key
+summary leaves the administrator totals available and adds a warning. No key breakdown is
+shown while **User subscription** is the active tracking mode.
+
 ### Administrator setup
 
 In **Customize**, select **Add Account → Sub2API** under **Self-hostable providers** to create an independent account. In its **Connection**

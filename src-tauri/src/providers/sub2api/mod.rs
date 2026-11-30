@@ -1,5 +1,6 @@
 mod client;
 mod config;
+mod key_usage;
 mod reported;
 mod reset_claim;
 mod subscription;
@@ -637,15 +638,23 @@ impl UsageProvider for Sub2ApiProvider {
         &self,
         preview: &dyn Fn(super::ProviderRefresh),
     ) -> Result<super::ProviderRefresh, ProviderError> {
-        let config = self.load_config()?.ok_or(Sub2ApiError::MissingConfig)?;
+        let connections = self
+            .load_connections()?
+            .ok_or(Sub2ApiError::MissingConfig)?;
+        let config = &connections.active;
         let cache_identity = config.cache_key();
-        let snapshot = self.refresh_snapshot_with_preview(&config, &|snapshot| {
+        let mut snapshot = self.refresh_snapshot_with_preview(config, &|snapshot| {
             preview(super::ProviderRefresh {
                 snapshot,
                 cache_identity: Some(cache_identity.to_owned()),
                 account: None,
             })
         })?;
+        self.append_key_usage(
+            config,
+            connections.for_mode(Sub2ApiMode::Subscription),
+            &mut snapshot,
+        );
         Ok(super::ProviderRefresh {
             snapshot,
             cache_identity: Some(cache_identity.to_owned()),
