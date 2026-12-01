@@ -612,7 +612,7 @@
         action: () => void Promise.all(shown.map((id) => onRefresh(id))),
       },
     ];
-    const lead = cliProxyApiProviderId(server, 'codex');
+    const lead = cliProxyApiLeadId(ids[0]);
     if (canRenameProvider(lead, renamableProviderIds)) {
       entries.push({ text: 'Rename…', action: () => onRenameProvider(lead) });
     }
