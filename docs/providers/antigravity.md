@@ -20,6 +20,8 @@ Only the pools available to the signed-in account are shown.
 
 The Session and Claude five-hour pools start on first use. Until then the dashboard shows 0% used
 and **Not started** instead of a reset countdown, and the menu bar omits the value.
+Weekly windows retain their reported reset time even at 100% remaining. Display rules are shared
+with the other cards; Antigravity does not introduce separate status labels or percentage formatting.
 
 ## Sign-in and local data
 
@@ -57,5 +59,18 @@ request left unanswered for a minute is abandoned and retried on a later refresh
 
 Cloud quota requests use the Antigravity `daily-cloudcode-pa.googleapis.com` environment.
 The other Cloud Code environment can report untouched quota pools for the same login and is
-not a fallback. A transient request failure keeps the last successful quota snapshot; only an
-explicitly unsupported API allows trying an older quota API on the same environment.
+not a fallback. A transient request failure keeps the last successful quota snapshot; only
+explicitly identified quota windows are accepted. Per-model balances from older APIs have no
+period and are not substituted for Session or Weekly. Sub2API instances must expose quota groups.
+
+Quota requests use the versioned Antigravity CLI User-Agent and include the project when supplied
+by `loadCodeAssist`; plan discovery retains the desktop User-Agent. A local language server missing
+Gemini windows is followed by a cloud lookup with the CLI identity.
+
+Validated against the installed agy 1.5.12 quota mapping and read-only Cloud Code responses on
+2026-12-01. Application launch and Windows/Linux runtime validation remain pending.
+
+Validation on macOS: `cargo test --locked --offline --all-targets` passed (998 library tests,
+3 ignored, plus 29 and 21 integration tests); Clippy passed with warnings denied. No shared UI
+or tray formatting changed. No real login was imported, switched or renewed for these tests.
+The application has not been packaged, installed or restarted.

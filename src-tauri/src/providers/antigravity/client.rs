@@ -78,14 +78,13 @@ impl CloudUserAgent {
     fn header(self) -> String {
         match self {
             Self::Antigravity => antigravity_user_agent(),
-            Self::Agy => "agy".into(),
+            Self::Agy => agy_user_agent(),
         }
     }
 }
 
 /// Antigravity's own agent, `antigravity/<version> <os>/<arch>` with Go's system names. Cloud Code
-/// answers by it: `retrieveUserQuotaSummary` leaves out the Gemini pools for a client without a
-/// version (or one before 2.6), and `loadCodeAssist` reports no plan to other clients.
+/// uses the desktop client for plan discovery; quota requests use the CLI client below.
 fn antigravity_user_agent() -> String {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
@@ -98,6 +97,21 @@ fn antigravity_user_agent() -> String {
         other => other,
     };
     format!("antigravity/{ANTIGRAVITY_CLIENT_VERSION} {os}/{arch}")
+}
+
+/// Cloud Code exposes Gemini quota pools to the versioned CLI client.
+fn agy_user_agent() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        "x86" => "386",
+        other => other,
+    };
+    format!("antigravity/cli/1.5.12 (aidev_client; os_type={os}; arch={arch}; cl=1024904911; auth_method=consumer)")
 }
 
 // Provider errors are logged. Keep only the reason and numeric reference, never the raw body.
@@ -348,6 +362,9 @@ mod tests {
     fn antigravity_agent_names_a_versioned_client_on_this_system() {
         let agent = antigravity_user_agent();
         assert!(agent.starts_with("antigravity/3.0.0 "), "{agent}");
+        let cli = CloudUserAgent::Agy.header();
+        assert!(cli.starts_with("antigravity/cli/1.5.12 (aidev_client; "));
+        assert!(cli.ends_with("cl=1024904911; auth_method=consumer)"));
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(agent, "antigravity/3.0.0 darwin/arm64");
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]

@@ -32,17 +32,11 @@ use self::{
     client::{AntigravityClient, CloudOutcome, CloudUserAgent, RefreshOutcome},
     discovery::discover,
     local_usage::{scan_local_usage, USAGE_SOURCE_NOTE},
-    mapper::{
-        build_legacy_quotas, has_gemini_pool, merge_model_pools, parse_cloud_models,
-        parse_command_model_configs, parse_plan, parse_quota_buckets, parse_quota_summary,
-        parse_user_status,
-    },
+    mapper::{parse_plan, parse_quota_summary},
 };
 
 const QUOTA_SUMMARY_PATH: &str = "/v1internal:retrieveUserQuotaSummary";
-const FETCH_MODELS_PATH: &str = "/v1internal:fetchAvailableModels";
 const LOAD_CODE_ASSIST_PATH: &str = "/v1internal:loadCodeAssist";
-const RETRIEVE_QUOTA_PATH: &str = "/v1internal:retrieveUserQuota";
 
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
@@ -52,8 +46,8 @@ pub(crate) fn definition() -> ProviderDefinition {
         fallback_enabled: false,
         local_usage_source_note: Some(USAGE_SOURCE_NOTE.into()),
         links: vec![],
-        // Antigravity's five-hour and weekly pools roll their reset until first use;
-        // `started_reset` clears idle reset timestamps so they display as "Not started".
+        // Only untouched five-hour sessions have their rolling reset cleared.
+        // Weekly retains its reset and follows the shared countdown rules.
         metrics: vec![
             MetricDefinition::quota(
                 "antigravity.geminiPro",
@@ -179,15 +173,28 @@ impl AntigravityProvider {
     }
 
     fn refresh_quota(&self) -> Result<ProviderSnapshot, AntigravityError> {
-        if let Some(server) = discover() {
-            if let Some((plan, quotas)) = language_server_quotas(
+        let local = discover().and_then(|server| {
+            language_server_quotas(
                 |method| self.client.call_language_server(&server, method),
                 Utc::now(),
-            ) {
-                return Ok(snapshot(plan, quotas));
-            }
+            )
+        });
+        if let Some((plan, quotas)) = local.as_ref().filter(|(_, quotas)| {
+            ["geminiPro", "geminiWeekly"]
+                .iter()
+                .all(|id| quotas.iter().any(|q| q.id == *id))
+        }) {
+            return Ok(snapshot(plan.clone(), quotas.clone()));
         }
-        self.refresh_from_login()
+        // A desktop server can omit Gemini; ask with the CLI client before
+        // accepting a partial reading. A server-only login can still show
+        // its explicitly reported windows.
+        match self.refresh_from_login() {
+            Err(AntigravityError::NotSignedIn) => local
+                .map(|(plan, quotas)| snapshot(plan, quotas))
+                .ok_or(AntigravityError::NotSignedIn),
+            result => result,
+        }
     }
 
     fn refresh_from_login(&self) -> Result<ProviderSnapshot, AntigravityError> {
@@ -312,83 +319,30 @@ impl AntigravityProvider {
 pub(crate) fn fetch_remote_with(
     cloud: impl Fn(&str, Value, CloudUserAgent) -> CloudOutcome,
 ) -> Result<ProviderSnapshot, AntigravityError> {
-    let summary = match cloud(QUOTA_SUMMARY_PATH, json!({}), CloudUserAgent::Antigravity) {
-        CloudOutcome::Ok(value) => {
-            Some(parse_quota_summary(&value, Utc::now()).ok_or(AntigravityError::Unavailable)?)
-        }
-        CloudOutcome::Failed(error) => return Err(error),
-        CloudOutcome::Unsupported => None,
-        CloudOutcome::Unavailable => return Err(AntigravityError::Unavailable),
-    };
-    // An account whose Gemini models share no pool in the summary (Google AI Pro, say)
-    // reports their five-hour window per model instead.
-    if let Some(quotas) = summary.as_ref().filter(|quotas| has_gemini_pool(quotas)) {
-        return Ok(snapshot(load_remote_plan(&cloud), quotas.clone()));
-    }
-
-    let models = match cloud(FETCH_MODELS_PATH, json!({}), CloudUserAgent::Antigravity) {
-        CloudOutcome::Ok(value) => build_legacy_quotas(parse_cloud_models(&value), Utc::now()),
-        CloudOutcome::Failed(error) => return Err(error),
-        CloudOutcome::Unsupported => Vec::new(),
-        CloudOutcome::Unavailable => return Err(AntigravityError::Unavailable),
-    };
-    let quotas = match summary {
-        Some(summary) => merge_model_pools(summary, models),
-        None => models,
-    };
-    if !quotas.is_empty() {
-        return Ok(snapshot(load_remote_plan(&cloud), quotas));
-    }
-
-    let (plan, project) = match cloud(
+    let assist = match cloud(
         LOAD_CODE_ASSIST_PATH,
         json!({}),
         CloudUserAgent::Antigravity,
     ) {
-        CloudOutcome::Ok(value) => (
-            remote_plan(&value),
-            value
-                .get("cloudaicompanionProject")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_owned),
-        ),
-        CloudOutcome::Failed(error) => return Err(error),
-        CloudOutcome::Unavailable | CloudOutcome::Unsupported => (None, None),
+        CloudOutcome::Ok(value) => Some(value),
+        _ => None,
     };
-
-    let body = project
+    let project = assist
         .as_ref()
+        .and_then(|value| value.get("cloudaicompanionProject"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let body = project
         .map(|project| json!({"project": project}))
         .unwrap_or_else(|| json!({}));
-    let mut quota = cloud(RETRIEVE_QUOTA_PATH, body, CloudUserAgent::Agy);
-    if matches!(quota, CloudOutcome::Unavailable) && project.is_some() {
-        quota = cloud(RETRIEVE_QUOTA_PATH, json!({}), CloudUserAgent::Agy);
-    }
-    match quota {
-        CloudOutcome::Ok(value) => {
-            let quotas = build_legacy_quotas(parse_quota_buckets(&value), Utc::now());
-            if !quotas.is_empty() {
-                return Ok(snapshot(plan, quotas));
-            }
-        }
+    let quotas = match cloud(QUOTA_SUMMARY_PATH, body, CloudUserAgent::Agy) {
+        CloudOutcome::Ok(value) => parse_quota_summary(&value, Utc::now())
+            .filter(|quotas| !quotas.is_empty())
+            .ok_or(AntigravityError::Unavailable)?,
         CloudOutcome::Failed(error) => return Err(error),
-        CloudOutcome::Unavailable | CloudOutcome::Unsupported => {}
-    }
-    Err(AntigravityError::Unavailable)
-}
-
-fn load_remote_plan(
-    cloud: &impl Fn(&str, Value, CloudUserAgent) -> CloudOutcome,
-) -> Option<String> {
-    match cloud(
-        LOAD_CODE_ASSIST_PATH,
-        json!({}),
-        CloudUserAgent::Antigravity,
-    ) {
-        CloudOutcome::Ok(value) => remote_plan(&value),
-        _ => None,
-    }
+        _ => return Err(AntigravityError::Unavailable),
+    };
+    Ok(snapshot(assist.as_ref().and_then(remote_plan), quotas))
 }
 
 fn access_token_candidates(
@@ -463,40 +417,18 @@ fn remote_plan(value: &Value) -> Option<String> {
     Some(raw.strip_prefix("Google AI ").unwrap_or(raw).into())
 }
 
-/// The plan and quota pools reported by the local language server, or `None` when it reports
-/// none and the cloud should be asked instead. As in the cloud path, a summary without a Gemini
-/// pool is completed by the per-model pools the server lists.
+/// Read only explicitly identified windows. Per-model quota has no period
+/// and must never fill a missing Session or Weekly window.
 fn language_server_quotas(
     call: impl Fn(&str) -> Option<Value>,
     now: chrono::DateTime<Utc>,
 ) -> Option<(Option<String>, Vec<crate::models::QuotaWindow>)> {
-    let summary = call("RetrieveUserQuotaSummary")
-        .as_ref()
-        .and_then(|value| parse_quota_summary(value, now));
-    let status = call("GetUserStatus");
-    let plan = status.as_ref().and_then(parse_plan);
-    if let Some(quotas) = summary.as_ref().filter(|quotas| has_gemini_pool(quotas)) {
-        return Some((plan, quotas.clone()));
+    let quotas = parse_quota_summary(&call("RetrieveUserQuotaSummary")?, now)?;
+    if quotas.is_empty() {
+        return None;
     }
-
-    let mut models = status
-        .as_ref()
-        .and_then(parse_user_status)
-        .map(|(_, configs)| build_legacy_quotas(configs, now))
-        .unwrap_or_default();
-    if models.is_empty() && status.is_some() {
-        if let Some(configs) = call("GetCommandModelConfigs")
-            .as_ref()
-            .and_then(parse_command_model_configs)
-        {
-            models = build_legacy_quotas(configs, now);
-        }
-    }
-    let quotas = match summary {
-        Some(summary) => merge_model_pools(summary, models),
-        None => models,
-    };
-    (!quotas.is_empty()).then_some((plan, quotas))
+    let plan = call("GetUserStatus").as_ref().and_then(parse_plan);
+    Some((plan, quotas))
 }
 
 fn snapshot(plan: Option<String>, quotas: Vec<crate::models::QuotaWindow>) -> ProviderSnapshot {
@@ -598,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn language_server_summary_without_a_gemini_pool_takes_it_from_the_models() {
+    fn language_server_never_fills_missing_gemini_windows_from_models() {
         let (plan, quotas) = language_server_quotas(
             language_server(json!({
                 "RetrieveUserQuotaSummary": {"groups": [{"buckets": [
@@ -616,32 +548,78 @@ mod tests {
         .unwrap();
         assert_eq!(plan.as_deref(), Some("Pro"));
         let ids: Vec<_> = quotas.iter().map(|quota| quota.id.as_str()).collect();
-        assert_eq!(ids, ["geminiPro", "claudeWeekly"]);
-        assert_eq!(quotas[0].used_percent, 25.0);
+        assert_eq!(ids, ["claudeWeekly"]);
+        assert_eq!(quotas[0].used_percent, 50.0);
     }
 
     #[test]
-    fn an_empty_language_server_summary_falls_back_to_the_model_pools_or_the_cloud() {
-        let empty_summary = json!({"groups": []});
-        let (_, quotas) = language_server_quotas(
+    fn empty_language_server_summary_falls_back_to_cloud_not_model_quota() {
+        assert!(language_server_quotas(
             language_server(json!({
-                "RetrieveUserQuotaSummary": empty_summary,
+                "RetrieveUserQuotaSummary": {"groups": []},
                 "GetUserStatus": {"userStatus": {}},
                 "GetCommandModelConfigs": {"clientModelConfigs": [
                     {"label": "Claude Opus", "quotaInfo": {"remainingFraction": 0.25}}
                 ]}
             })),
-            Utc::now(),
-        )
-        .unwrap();
-        assert_eq!(quotas.len(), 1);
-        assert_eq!(quotas[0].id, "claude");
-
-        assert!(language_server_quotas(
-            language_server(json!({"RetrieveUserQuotaSummary": empty_summary})),
-            Utc::now(),
+            Utc::now()
         )
         .is_none());
+    }
+
+    #[test]
+    fn optional_project_discovery_failure_does_not_hide_valid_quota() {
+        let snapshot = super::fetch_remote_with(|path, body, _| {
+            if path == super::LOAD_CODE_ASSIST_PATH {
+                return super::CloudOutcome::Failed(AntigravityError::PermissionDenied(
+                    "plan unavailable".into(),
+                ));
+            }
+            assert_eq!(path, super::QUOTA_SUMMARY_PATH);
+            assert_eq!(body, json!({}));
+            super::CloudOutcome::Ok(json!({"groups": [{"buckets": [
+                {"bucketId": "gemini-weekly", "remainingFraction": 0.5}
+            ]}]}))
+        })
+        .unwrap();
+        assert_eq!(snapshot.quotas[0].used_percent, 50.0);
+        assert!(snapshot.plan.is_none());
+    }
+
+    #[test]
+    fn remote_quota_uses_cli_client_project_and_only_explicit_windows() {
+        let snapshot = super::fetch_remote_with(|path, body, agent| {
+            if path == super::LOAD_CODE_ASSIST_PATH {
+                assert!(matches!(agent, super::CloudUserAgent::Antigravity));
+                return super::CloudOutcome::Ok(
+                    json!({"cloudaicompanionProject": "p", "paidTier": {"name": "Pro"}}),
+                );
+            }
+            assert_eq!(path, super::QUOTA_SUMMARY_PATH);
+            assert!(matches!(agent, super::CloudUserAgent::Agy));
+            assert_eq!(body, json!({"project": "p"}));
+            super::CloudOutcome::Ok(json!({"groups": [{"buckets": [
+                {"bucketId": "gemini-weekly", "remainingFraction": 0.004}
+            ]}]}))
+        })
+        .unwrap();
+        assert_eq!(snapshot.quotas.len(), 1);
+        assert_eq!(snapshot.quotas[0].id, "geminiWeekly");
+        assert_eq!(snapshot.quotas[0].used_percent, 99.6);
+        for value in [
+            json!({}),
+            json!({"groups": []}),
+            json!({"models": {"gemini": {"quotaInfo": {"remainingFraction": 1}}}}),
+        ] {
+            assert!(super::fetch_remote_with(|path, _, _| {
+                assert!(matches!(
+                    path,
+                    super::LOAD_CODE_ASSIST_PATH | super::QUOTA_SUMMARY_PATH
+                ));
+                super::CloudOutcome::Ok(value.clone())
+            })
+            .is_err());
+        }
     }
 
     /// An in-memory shared login: each read takes the next scripted value, the last one staying;
@@ -828,19 +806,35 @@ mod tests {
     fn a_license_denial_reaches_the_card_without_renewing_the_login() {
         let valid = (Utc::now() + Duration::hours(1)).fixed_offset();
         let login = FakeLogin::new(vec![agy_login("current", "refresh", valid)], false);
-        let base = crate::providers::test_http::serve_once(
-            403,
-            &[],
-            r#"{"error":{
-            "status":"PERMISSION_DENIED","details":[{"reason":"SUBSCRIPTION_REQUIRED"}],
-            "message":"You do not have a valid license of this product. (#3501)"}}"#,
-        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for expected in [super::LOAD_CODE_ASSIST_PATH, super::QUOTA_SUMMARY_PATH] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = [0_u8; 4096];
+                let size = stream.read(&mut request).unwrap();
+                assert!(String::from_utf8_lossy(&request[..size]).contains(expected));
+                let (status, body) = if expected == super::LOAD_CODE_ASSIST_PATH {
+                    (200, "{}")
+                } else {
+                    (
+                        403,
+                        r#"{"error":{"status":"PERMISSION_DENIED","details":[{"reason":"SUBSCRIPTION_REQUIRED"}],"message":"You do not have a valid license of this product. (#3501)"}}"#,
+                    )
+                };
+                write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
         let (provider, _dir) = provider(&base, &login);
         let error = provider.refresh_from_login().unwrap_err();
         assert!(matches!(error, AntigravityError::PermissionDenied(_)));
         assert!(error.to_string().contains("SUBSCRIPTION_REQUIRED"));
         assert!(error.to_string().contains("(#3501)"));
         assert!(login.writes().is_empty());
+        server.join().unwrap();
     }
 
     #[test]
@@ -1064,7 +1058,8 @@ mod tests {
                 let mut request = [0; 4096];
                 let _ = stream.read(&mut request);
                 requests += 1;
-                let (status, body) = if requests == 1 {
+                let head = String::from_utf8_lossy(&request);
+                let (status, body) = if head.contains(super::QUOTA_SUMMARY_PATH) {
                     (503, "{}")
                 } else {
                     (
@@ -1082,6 +1077,6 @@ mod tests {
             provider.fetch_remote("test"),
             Err(AntigravityError::Unavailable)
         ));
-        assert_eq!(server.join().unwrap(), 1);
+        assert_eq!(server.join().unwrap(), 2);
     }
 }

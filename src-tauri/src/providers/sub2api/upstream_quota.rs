@@ -23,7 +23,7 @@ pub(super) struct UpstreamQuota {
 /// Antigravity's shared pools (`antigravity_quota_groups`, Sub2API 0.2.20 and later): the
 /// Gemini group's five-hour and weekly windows as Session and Weekly, and the third-party
 /// (Claude and GPT-OSS) group's as Claude and Claude Weekly, as the native provider shows them.
-/// Older instances report only each model's window, pooled by the most used model.
+/// Per-model balances have no period and cannot fill these windows.
 pub(super) fn map_antigravity(body: &Value, now: DateTime<Utc>) -> UpstreamQuota {
     if let Some(warning) = unusable(body, "Google") {
         return warning;
@@ -55,47 +55,18 @@ pub(super) fn map_antigravity(body: &Value, now: DateTime<Utc>) -> UpstreamQuota
             quotas.push(window(id, label, used, reset, period, observed));
         }
     }
-    if quotas.is_empty() {
-        quotas = per_model_windows(body, observed);
-    }
+    let warnings = if quotas.is_empty() {
+        vec!["Sub2API reports no explicit Antigravity quota windows; update Sub2API.".into()]
+    } else {
+        Vec::new()
+    };
     let order = ["session", "weekly", "claude", "claudeWeekly"];
     quotas.sort_by_key(|quota| order.iter().position(|id| *id == quota.id));
     UpstreamQuota {
         plan: antigravity_plan(body),
         quotas,
-        warnings: Vec::new(),
+        warnings,
     }
-}
-
-/// Before quota groups, Sub2API reported each model's window (`antigravity_quota`). Gemini
-/// models share the Session pool, Claude and GPT-OSS the Claude pool; the most used model of
-/// each stands for its pool.
-fn per_model_windows(body: &Value, observed: DateTime<Utc>) -> Vec<QuotaWindow> {
-    let mut quotas: Vec<QuotaWindow> = Vec::new();
-    let Some(models) = body.get("antigravity_quota").and_then(Value::as_object) else {
-        return quotas;
-    };
-    for (model, quota) in models {
-        let model = model.to_ascii_lowercase();
-        let (id, label) = if model.contains("gemini") {
-            ("session", "Session")
-        } else if model.starts_with("claude") || model.starts_with("gpt") {
-            ("claude", "Claude")
-        } else {
-            continue;
-        };
-        let Some(used) = quota.get("utilization").and_then(number) else {
-            continue;
-        };
-        let reset = quota.get("reset_time").and_then(time);
-        let candidate = window(id, label, used, reset, FIVE_HOURS, observed);
-        match quotas.iter_mut().find(|quota| quota.id == id) {
-            Some(existing) if existing.used_percent >= candidate.used_percent => {}
-            Some(existing) => *existing = candidate,
-            None => quotas.push(candidate),
-        }
-    }
-    quotas
 }
 
 fn antigravity_plan(body: &Value) -> Option<String> {
@@ -329,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_without_groups_pools_the_most_used_model() {
+    fn antigravity_without_groups_does_not_guess_a_session_from_model_quota() {
         let now = at("2026-11-24T16:45:00Z");
         let body = json!({
             "antigravity_quota": {
@@ -345,13 +316,8 @@ mod tests {
         let mapped = map_antigravity(&body, now);
 
         assert_eq!(mapped.plan, None);
-        let readings = mapped
-            .quotas
-            .iter()
-            .map(|q| (q.id.as_str(), q.used_percent))
-            .collect::<Vec<_>>();
-        assert_eq!(readings, [("session", 40.0), ("claude", 52.0)]);
-        assert_eq!(mapped.quotas[0].resets_at, Some(at("2026-11-24T19:00:00Z")));
+        assert!(mapped.quotas.is_empty());
+        assert_eq!(mapped.warnings.len(), 1);
     }
 
     #[test]
