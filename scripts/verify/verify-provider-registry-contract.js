@@ -281,8 +281,8 @@ const providerCommands = fs.readFileSync(
   new URL('src-tauri/src/commands/provider.rs', root),
   'utf8',
 );
-if (!/registry\s*\.definition\(provider_id\)/s.test(providerCommands)) {
-  throw new Error('Provider links must resolve from registry metadata.');
+if (!/registry\s*\.links\(provider_id\)/s.test(providerCommands)) {
+  throw new Error('Provider links must resolve through the registry link resolver.');
 }
 if (/pub fn open_provider_link[\s\S]*?url:\s*String/.test(providerCommands)) {
   throw new Error('The provider-link command must not accept an arbitrary URL.');

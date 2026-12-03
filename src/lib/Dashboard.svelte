@@ -35,7 +35,11 @@
     parseCliProxyApiId,
   } from './cliProxyApi';
   import { moveProviderBlock } from './providerOrder';
-  import { isSub2ApiSubscription, showSub2ApiMetric } from './sub2ApiUpstreams';
+  import {
+    isSub2ApiSubscription,
+    officialMetricIdFor,
+    showSub2ApiMetric,
+  } from './sub2ApiUpstreams';
   import { popupMenu, type NativeMenuEntry } from './nativeMenu';
   import {
     availableUsageScopes,
@@ -289,22 +293,6 @@
   function strictOrderAnchorId(providerId: string): string {
     return viewState.activeProviderUpstreams?.[providerId] ?? providerId;
   }
-  function officialMetricIdFor(officialProviderId: string, metricId: string): string | null {
-    const dot = metricId.indexOf('.');
-    if (dot < 0) return null;
-    const suffix = metricId.slice(dot + 1);
-    const mappedSuffix =
-      officialProviderId === 'antigravity' && suffix === 'session'
-        ? 'geminiPro'
-        : officialProviderId === 'antigravity' && suffix === 'weekly'
-          ? 'geminiWeekly'
-          : officialProviderId === 'codex' && suffix === 'extra'
-            ? 'credits'
-            : officialProviderId === 'grok' && suffix === 'extra'
-              ? 'payAsYouGo'
-              : suffix;
-    return `${officialProviderId}.${mappedSuffix}`;
-  }
   const enabledProviders = $derived.by(() => {
     const indexed = settings.providers
       .map((provider, index) => ({ provider, index }))
@@ -479,7 +467,9 @@
       );
       const errors = upstreamParts.flatMap((part) => (part.error ? [part.error] : []));
       const staleState = upstreamParts.find((part) => part.state?.stale && part.state.snapshot);
-      const linkedPart = upstreamParts.find((part) => linksForProvider(part.provider.id).length > 0);
+      const linkedPart = upstreamParts.find(
+        (part) => linksForProvider(part.provider.id).length > 0,
+      );
       const cardLinks = linkedPart
         ? { providerId: linkedPart.provider.id, links: linksForProvider(linkedPart.provider.id) }
         : null;

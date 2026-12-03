@@ -60,6 +60,19 @@ impl std::fmt::Display for Upstream {
     }
 }
 
+/// Maps a connection metric to the official upstream metric that owns its saved star.
+pub(crate) fn official_metric_id(official_provider_id: &str, metric_id: &str) -> Option<String> {
+    let (_, suffix) = metric_id.split_once('.')?;
+    let official_suffix = match (official_provider_id, suffix) {
+        ("antigravity", "session") => "geminiPro",
+        ("antigravity", "weekly") => "geminiWeekly",
+        ("codex", "extra") => "credits",
+        ("grok", "extra") => "payAsYouGo",
+        _ => suffix,
+    };
+    Some(format!("{official_provider_id}.{official_suffix}"))
+}
+
 /// Every metric suffix a connection can define, in their canonical order.
 pub(crate) const METRIC_SUFFIXES: &[&str] = &[
     "session",

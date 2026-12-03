@@ -13,8 +13,7 @@ use crate::{
     desktop_integration::DesktopIntegration,
     models::{
         AppSettings, MenuBarStyle, MetricPolicyView, ProviderLink, SettingsViewState,
-        UpdateFrequency,
-        UsageDisplay, WindowMode,
+        UpdateFrequency, UsageDisplay, WindowMode,
     },
     notifications::{finish_refresh, permission as notification_permission},
     pacing::NotificationEvaluator,

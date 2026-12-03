@@ -10,7 +10,7 @@ use crate::{
         ProviderDefinition, ProviderSnapshot, QuotaFormat, UsageDisplay, UsagePeriod,
         UsagePeriodSelection,
     },
-    providers::ProviderRegistry,
+    providers::{upstream_accounts::official_metric_id, ProviderRegistry},
     service::UsageViewState,
 };
 
@@ -277,18 +277,6 @@ fn menu_bar_menu(
 #[cfg_attr(not(test), allow(dead_code))]
 fn menu_bar_providers(settings: &AppSettings, registry: &ProviderRegistry) -> Vec<MenuBarProvider> {
     menu_bar_providers_for_state(&UsageViewState::default(), settings, registry)
-}
-
-fn official_metric_id(official_provider_id: &str, metric_id: &str) -> Option<String> {
-    let (_, suffix) = metric_id.split_once('.')?;
-    let official_suffix = match (official_provider_id, suffix) {
-        ("antigravity", "session") => "geminiPro",
-        ("antigravity", "weekly") => "geminiWeekly",
-        ("codex", "extra") => "credits",
-        ("grok", "extra") => "payAsYouGo",
-        _ => suffix,
-    };
-    Some(format!("{official_provider_id}.{official_suffix}"))
 }
 
 fn strict_official_provider<'a>(

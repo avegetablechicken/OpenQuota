@@ -239,12 +239,8 @@ it('shows the server name and renames the server from its card or an account', a
 it('shows the server Dashboard link once per card instead of once per account', async () => {
   const { props } = dashboard(servers(), order(), {
     providerLinks: {
-      'cliproxyapi@codex': [
-        { label: 'Dashboard', url: 'http://127.0.0.1:8317/management.html' },
-      ],
-      'cliproxyapi@claude': [
-        { label: 'Dashboard', url: 'http://127.0.0.1:8317/management.html' },
-      ],
+      'cliproxyapi@codex': [{ label: 'Dashboard', url: 'http://127.0.0.1:8317/management.html' }],
+      'cliproxyapi@claude': [{ label: 'Dashboard', url: 'http://127.0.0.1:8317/management.html' }],
     },
   });
   const card = screen.getByRole('group', { name: 'CLIProxyAPI provider' });

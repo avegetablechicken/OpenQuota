@@ -674,7 +674,9 @@ fn unofficial_providers_show_live_quotas_before_their_history_finishes() {
         history_marker(&snapshot.accounts.as_ref().unwrap()[0].snapshot),
         ["cached"]
     );
-    assert!(previews.has_changed().unwrap());
+    wait_until("quota preview notification should be published", || {
+        previews.has_changed().unwrap()
+    });
     previews.mark_unchanged();
 
     let (released, signal) = &*provider.release;

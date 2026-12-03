@@ -146,3 +146,21 @@ export function forgetSub2ApiEndpoint(providerId: string) {
 export function sub2ApiUpstreamAccountName(name: string): string {
   return name.replace(/^Sub2API · (?:Codex|Claude|Antigravity|Grok) · /, '');
 }
+
+/** Maps a connection metric to the official upstream metric that owns its saved star. */
+export function officialMetricIdFor(officialProviderId: string, metricId: string): string | null {
+  const dot = metricId.indexOf('.');
+  if (dot < 0) return null;
+  const suffix = metricId.slice(dot + 1);
+  const mappedSuffix =
+    officialProviderId === 'antigravity' && suffix === 'session'
+      ? 'geminiPro'
+      : officialProviderId === 'antigravity' && suffix === 'weekly'
+        ? 'geminiWeekly'
+        : officialProviderId === 'codex' && suffix === 'extra'
+          ? 'credits'
+          : officialProviderId === 'grok' && suffix === 'extra'
+            ? 'payAsYouGo'
+            : suffix;
+  return `${officialProviderId}.${mappedSuffix}`;
+}
