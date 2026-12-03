@@ -283,6 +283,22 @@
   function strictOrderAnchorId(providerId: string): string {
     return viewState.activeProviderUpstreams?.[providerId] ?? providerId;
   }
+  function officialMetricIdFor(officialProviderId: string, metricId: string): string | null {
+    const dot = metricId.indexOf('.');
+    if (dot < 0) return null;
+    const suffix = metricId.slice(dot + 1);
+    const mappedSuffix =
+      officialProviderId === 'antigravity' && suffix === 'session'
+        ? 'geminiPro'
+        : officialProviderId === 'antigravity' && suffix === 'weekly'
+          ? 'geminiWeekly'
+          : officialProviderId === 'codex' && suffix === 'extra'
+            ? 'credits'
+            : officialProviderId === 'grok' && suffix === 'extra'
+              ? 'payAsYouGo'
+              : suffix;
+    return `${officialProviderId}.${mappedSuffix}`;
+  }
   const enabledProviders = $derived.by(() => {
     const indexed = settings.providers
       .map((provider, index) => ({ provider, index }))
@@ -663,11 +679,24 @@
       { text: 'Hide', action: () => patchMetric(providerId, metricId, { enabled: false }) },
     ];
     const policy = metricPolicies[providerId];
-    if (canToggleStar(policy, metric)) {
+    const officialAnchorId = strictActiveConfiguration
+      ? viewState.activeProviderUpstreams?.[providerId]
+      : undefined;
+    const starOwner = officialAnchorId
+      ? settings.providers.find((item) => item.id === officialAnchorId)
+      : provider;
+    const starMetricId =
+      officialAnchorId && starOwner ? officialMetricIdFor(officialAnchorId, metricId) : metricId;
+    const starMetric =
+      starOwner && starMetricId
+        ? starOwner.metrics.find((item) => item.id === starMetricId)
+        : undefined;
+    const starPolicy = starOwner ? metricPolicies[starOwner.id] : policy;
+    if (starOwner && starMetric && canToggleStar(starPolicy, starMetric)) {
       entries.push({
-        text: metric.pinned ? 'Unstar' : 'Star for menu bar',
-        enabled: metric.pinned || canAddStar(policy, provider.metrics),
-        action: () => patchMetric(providerId, metricId, { pinned: !metric.pinned }),
+        text: starMetric.pinned ? 'Unstar' : 'Star for menu bar',
+        enabled: starMetric.pinned || canAddStar(starPolicy, starOwner.metrics),
+        action: () => patchMetric(starOwner.id, starMetric.id, { pinned: !starMetric.pinned }),
       });
     }
     entries.push(

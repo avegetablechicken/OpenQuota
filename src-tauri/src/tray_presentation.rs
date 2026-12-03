@@ -279,20 +279,53 @@ fn menu_bar_providers(settings: &AppSettings, registry: &ProviderRegistry) -> Ve
     menu_bar_providers_for_state(&UsageViewState::default(), settings, registry)
 }
 
+fn official_metric_id(official_provider_id: &str, metric_id: &str) -> Option<String> {
+    let (_, suffix) = metric_id.split_once('.')?;
+    let official_suffix = match (official_provider_id, suffix) {
+        ("antigravity", "session") => "geminiPro",
+        ("antigravity", "weekly") => "geminiWeekly",
+        ("codex", "extra") => "credits",
+        ("grok", "extra") => "payAsYouGo",
+        _ => suffix,
+    };
+    Some(format!("{official_provider_id}.{official_suffix}"))
+}
+
+fn strict_official_provider<'a>(
+    state: &UsageViewState,
+    settings: &'a AppSettings,
+    provider_id: &str,
+) -> Option<&'a crate::models::ProviderLayout> {
+    if !settings.strict_active_configuration {
+        return None;
+    }
+    let official_id = state.active_provider_upstreams.get(provider_id)?;
+    settings
+        .providers
+        .iter()
+        .find(|provider| provider.id == *official_id)
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn menu_bar_providers_for_state(
     state: &UsageViewState,
     settings: &AppSettings,
     registry: &ProviderRegistry,
 ) -> Vec<MenuBarProvider> {
+    let mut seen_ids = Vec::<String>::new();
     state
         .ordered_visible_providers(settings)
         .into_iter()
         .filter_map(|provider| {
+            let star_owner =
+                strict_official_provider(state, settings, &provider.id).unwrap_or(provider);
+            if seen_ids.iter().any(|id| id == &star_owner.id) {
+                return None;
+            }
             let definition = registry.definition(&provider.id)?;
-            let policy = crate::metric_policy::MetricPolicy::for_provider(registry, &provider.id);
-            let can_add_star = policy.can_add_star(&provider.metrics);
-            let options = provider
+            let policy = crate::metric_policy::MetricPolicy::for_provider(registry, &star_owner.id);
+            let can_add_star = policy.can_add_star(&star_owner.metrics);
+            let options = star_owner
                 .metrics
                 .iter()
                 .filter_map(|metric| {
@@ -305,10 +338,13 @@ fn menu_bar_providers_for_state(
                     })
                 })
                 .collect::<Vec<_>>();
-            (!options.is_empty()).then(|| MenuBarProvider {
-                id: provider.id.clone(),
-                name: provider_name(registry, settings, definition),
-                options,
+            (!options.is_empty()).then(|| {
+                seen_ids.push(star_owner.id.clone());
+                MenuBarProvider {
+                    id: star_owner.id.clone(),
+                    name: provider_name(registry, settings, definition),
+                    options,
+                }
             })
         })
         .collect()
@@ -469,21 +505,41 @@ fn resolved_groups(
                     .collect::<Vec<_>>(),
                 None => vec![(snapshot, provider_name)],
             };
+            let pinned_metrics: Vec<(&str, &str)> =
+                match strict_official_provider(state, settings, &provider.id) {
+                    Some(official) => official
+                        .metrics
+                        .iter()
+                        .filter(|metric| metric.pinned)
+                        .filter_map(|official_metric| {
+                            let matched = provider.metrics.iter().find(|candidate| {
+                                official_metric_id(&official.id, &candidate.id).as_deref()
+                                    == Some(official_metric.id.as_str())
+                            })?;
+                            Some((matched.id.as_str(), official_metric.id.as_str()))
+                        })
+                        .collect(),
+                    None => provider
+                        .metrics
+                        .iter()
+                        .filter(|metric| metric.pinned)
+                        .map(|metric| (metric.id.as_str(), metric.id.as_str()))
+                        .collect(),
+                };
             Some(
                 snapshots
                     .into_iter()
                     .filter_map(|(snapshot, name)| {
-                        let metrics = provider
-                            .metrics
+                        let metrics = pinned_metrics
                             .iter()
-                            .filter(|metric| metric.pinned)
-                            .filter_map(|metric| {
-                                let metric_definition = registry.metric(&metric.id)?;
+                            .filter_map(|(source_metric_id, pin_metric_id)| {
+                                let metric_definition = registry.metric(source_metric_id)?;
                                 let mut resolved = if subscription {
                                     subscription_tray_metric(metric_definition, snapshot)
                                 } else {
                                     tray_metric(metric_definition, snapshot, settings.usage_display)
                                 }?;
+                                resolved.metric_id = (*pin_metric_id).to_owned();
                                 resolved.detail = format!("{} {}", name, resolved.detail);
                                 Some(resolved)
                             })
@@ -1785,5 +1841,150 @@ mod tests {
         assert!(shown(true, 0.0, reset));
         assert!(shown(true, 1.0, None));
         assert!(shown(false, 0.0, None));
+    }
+
+    #[test]
+    fn strict_active_mode_uses_official_card_stars_instead_of_unofficial_stars() {
+        let registry = ProviderRegistry::from_definitions(vec![
+            codex::definition(),
+            crate::providers::sub2api::test_definition("sub2api"),
+        ])
+        .unwrap();
+        let mut settings = default_settings(
+            &registry,
+            &HashSet::from(["codex".to_owned(), "sub2api".to_owned()]),
+        );
+        // Official Codex stars only Weekly; Sub2API stars only Session.
+        for metric in &mut settings
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "codex")
+            .unwrap()
+            .metrics
+        {
+            metric.pinned = metric.id == "codex.weekly";
+        }
+        for metric in &mut settings
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "sub2api")
+            .unwrap()
+            .metrics
+        {
+            metric.pinned = metric.id == "sub2api.session";
+        }
+
+        let account_snapshot = ProviderSnapshot {
+            upstream_provider_id: Some("codex".into()),
+            accounts: None,
+            provider_id: "sub2api".into(),
+            plan: None,
+            quotas: vec![
+                QuotaWindow {
+                    clock_offset_seconds: None,
+                    id: "session".into(),
+                    label: "Session".into(),
+                    used_percent: 30.0,
+                    resets_at: Some(Utc::now() + chrono::Duration::hours(4)),
+                    period_seconds: 18_000,
+                    format: crate::models::QuotaFormat::Percent,
+                    used_value: None,
+                    limit_value: None,
+                    unit: None,
+                    estimated: false,
+                    source_note: None,
+                },
+                QuotaWindow {
+                    clock_offset_seconds: None,
+                    id: "weekly".into(),
+                    label: "Weekly".into(),
+                    used_percent: 55.0,
+                    resets_at: Some(Utc::now() + chrono::Duration::days(3)),
+                    period_seconds: 604_800,
+                    format: crate::models::QuotaFormat::Percent,
+                    used_value: None,
+                    limit_value: None,
+                    unit: None,
+                    estimated: false,
+                    source_note: None,
+                },
+            ],
+            value_metrics: Vec::new(),
+            status_metrics: Vec::new(),
+            notices: Vec::new(),
+            usage_histories: Default::default(),
+            warnings: Vec::new(),
+            refreshed_at: Utc::now(),
+        };
+        let snapshot = ProviderSnapshot {
+            accounts: Some(vec![crate::models::AccountSnapshot {
+                id: "1".into(),
+                name: "Sub2API · Codex · work".into(),
+                snapshot: account_snapshot,
+            }]),
+            upstream_provider_id: Some("codex".into()),
+            provider_id: "sub2api".into(),
+            plan: None,
+            quotas: Vec::new(),
+            value_metrics: Vec::new(),
+            status_metrics: Vec::new(),
+            notices: Vec::new(),
+            usage_histories: Default::default(),
+            warnings: Vec::new(),
+            refreshed_at: Utc::now(),
+        };
+        let state = UsageViewState {
+            providers: [(
+                "sub2api".into(),
+                ProviderViewState {
+                    snapshot: Some(snapshot),
+                    source: SnapshotSource::Live,
+                    ..ProviderViewState::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            inactive_provider_ids: vec!["codex".into()],
+            active_provider_upstreams: [("sub2api".into(), "codex".into())].into_iter().collect(),
+            ..UsageViewState::default()
+        };
+
+        // Strict mode on: follows official codex's star (weekly), ignoring sub2api's star (session).
+        settings.strict_active_configuration = true;
+        let strict_groups = resolved_groups(&state, &settings, &registry);
+        assert_eq!(strict_groups.len(), 1);
+        assert_eq!(
+            strict_groups[0]
+                .metrics
+                .iter()
+                .map(|m| m.metric_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["codex.weekly"]
+        );
+
+        let strict_menu = super::menu_bar_providers_for_state(&state, &settings, &registry);
+        assert_eq!(strict_menu.len(), 1);
+        assert_eq!(strict_menu[0].id, "codex");
+        assert!(strict_menu[0]
+            .options
+            .iter()
+            .any(|opt| opt.metric_id == "codex.weekly" && opt.pinned));
+        assert!(strict_menu[0]
+            .options
+            .iter()
+            .any(|opt| opt.metric_id == "codex.session" && !opt.pinned));
+
+        // Strict mode off: uses sub2api's own star (session).
+        settings.strict_active_configuration = false;
+        let loose_groups = resolved_groups(&state, &settings, &registry);
+        assert_eq!(loose_groups.len(), 1);
+        assert_eq!(
+            loose_groups[0]
+                .metrics
+                .iter()
+                .map(|m| m.metric_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["sub2api.session"]
+        );
     }
 }
