@@ -140,6 +140,12 @@ impl ProviderRegistry {
             .and_then(|runtime| runtime.upstream_provider_id())
     }
 
+    pub fn unofficial_route(&self, id: &str) -> Option<super::UnofficialRoute> {
+        self.runtimes
+            .get(id)
+            .and_then(|runtime| runtime.unofficial_route())
+    }
+
     pub fn observed_account_provider_ids(&self) -> Vec<String> {
         self.catalog
             .providers

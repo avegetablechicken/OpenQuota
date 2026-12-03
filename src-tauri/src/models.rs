@@ -993,6 +993,7 @@ pub struct AppSettings {
     /// Values are proxy URLs or "direct"; missing keys use system routing.
     pub provider_proxies: BTreeMap<String, String>,
     pub show_total_spend: bool,
+    pub strict_active_configuration: bool,
     pub theme: ThemePreference,
     pub density: DensityPreference,
     pub reduce_animations: bool,
@@ -1024,6 +1025,7 @@ impl Default for AppSettings {
             provider_names: BTreeMap::new(),
             provider_proxies: BTreeMap::new(),
             show_total_spend: true,
+            strict_active_configuration: true,
             theme: ThemePreference::System,
             density: DensityPreference::Default,
             reduce_animations: false,
@@ -1103,6 +1105,7 @@ mod tests {
         object.remove("providerNames");
         object.remove("windowMode");
         object.remove("reduceAnimations");
+        object.remove("strictActiveConfiguration");
 
         let settings: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(settings.dismissed_update_version, None);
@@ -1111,6 +1114,7 @@ mod tests {
         assert_eq!(settings.log_level, LogLevel::Info);
         assert_eq!(settings.window_mode, WindowMode::Popup);
         assert!(!settings.reduce_animations);
+        assert!(settings.strict_active_configuration);
     }
 
     #[test]

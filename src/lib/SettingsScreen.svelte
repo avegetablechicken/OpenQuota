@@ -144,6 +144,20 @@
       /></label
     >
     <label class="setting-row"
+      ><span
+        ><b>Only Show Active Configuration</b><i
+          class="setting-info"
+          data-tooltip="Show only the active official or unofficial (Sub2API / CLIProxyAPI) configuration for each upstream based on local config files and environment variables"
+          aria-label="Show only the active official or unofficial (Sub2API / CLIProxyAPI) configuration for each upstream based on local config files and environment variables"
+          ><Icon name="about" size={12} strokeWidth={1.8} /></i
+        ></span
+      ><input
+        type="checkbox"
+        checked={settings.strictActiveConfiguration ?? true}
+        onchange={(event) => patch({ strictActiveConfiguration: event.currentTarget.checked })}
+      /></label
+    >
+    <label class="setting-row"
       ><span><b>Launch at Login</b></span><input
         type="checkbox"
         checked={settings.launchAtLogin}

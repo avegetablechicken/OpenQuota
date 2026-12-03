@@ -1,3 +1,4 @@
+mod active_config;
 #[cfg(target_os = "linux")]
 mod appearance;
 #[cfg(target_os = "linux")]

@@ -49,8 +49,8 @@ use config::normalized_codex_provider_base_url_text;
 use config::{
     connection_target, credential_for_save, default_display_name_for_slot,
     parse_configuration_marker, resolve_claude_provider_base_url, resolve_codex_provider_base_url,
-    session_scope, StoredConfig, StoredConnections, ADMIN_CACHE_KEY, METRIC_TEMPLATE_VERSION,
-    PROVIDER_ID, SUBSCRIPTION_CACHE_KEY,
+    session_scope, MarkerRoute, StoredConfig, StoredConnections, ADMIN_CACHE_KEY,
+    METRIC_TEMPLATE_VERSION, PROVIDER_ID, SUBSCRIPTION_CACHE_KEY,
 };
 use reported::AccountStats;
 use template::{definition_for, should_apply_metric_template};
@@ -75,8 +75,9 @@ pub struct Sub2ApiProvider {
     display_name: String,
     configured_marker: PathBuf,
     configured: AtomicBool,
-    /// The active track id, mirrored in the marker so settings never wait on the credential store.
-    track: Mutex<Option<&'static str>>,
+    /// The active track id and non-secret route, mirrored in the marker so settings and active
+    /// configuration checks never wait on the credential store.
+    track: Mutex<(Option<&'static str>, Option<MarkerRoute>)>,
     session: Mutex<Option<CachedSession>>,
     model_families: Mutex<Option<subscription::CachedModelFamilies>>,
 }
@@ -88,16 +89,20 @@ impl Sub2ApiProvider {
         configured_marker: PathBuf,
         configured: bool,
     ) -> Self {
-        let track = configured
+        let (track, route) = configured
             .then(|| fs::read_to_string(&configured_marker).ok())
             .flatten()
-            .and_then(|contents| parse_configuration_marker(&contents).1);
+            .map(|contents| {
+                let (_, track, route) = parse_configuration_marker(&contents);
+                (track, route)
+            })
+            .unwrap_or((None, None));
         Self {
             provider_id,
             display_name,
             configured_marker,
             configured: AtomicBool::new(configured),
-            track: Mutex::new(track),
+            track: Mutex::new((track, route)),
             session: Mutex::new(None),
             model_families: Mutex::new(None),
         }
@@ -410,14 +415,15 @@ impl Sub2ApiProvider {
 
     fn set_configuration_marker(&self, config: Option<&StoredConfig>) -> Result<(), Sub2ApiError> {
         let track = config.map(|config| track_provider_id(config.mode, config.upstream));
-        // The track lock orders the marker, the cached track, and the configured flag against a
-        // refresh catching up in `remember_track`.
+        let route = config.map(MarkerRoute::from_config);
+        // The track lock orders the marker, the cached track/route, and the configured flag
+        // against a refresh catching up in `remember_track`.
         let mut cached = self
             .track
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(config) = config {
-            self.write_configuration_marker(config.cache_key(), track)?;
+            self.write_configuration_marker(config.cache_key(), track, route.as_ref())?;
         } else {
             match fs::remove_file(&self.configured_marker) {
                 Ok(()) => {}
@@ -425,7 +431,7 @@ impl Sub2ApiProvider {
                 Err(_) => return Err(Sub2ApiError::CredentialStorage),
             }
         }
-        *cached = track;
+        *cached = (track, route);
         self.configured.store(config.is_some(), Ordering::SeqCst);
         Ok(())
     }
@@ -434,37 +440,45 @@ impl Sub2ApiProvider {
         &self,
         cache_key: &str,
         track: Option<&str>,
+        route: Option<&MarkerRoute>,
     ) -> Result<(), Sub2ApiError> {
         let parent = self
             .configured_marker
             .parent()
             .ok_or(Sub2ApiError::CredentialStorage)?;
         fs::create_dir_all(parent).map_err(|_| Sub2ApiError::CredentialStorage)?;
-        let contents = match track {
+        let mut contents = match track {
             Some(track) => format!("{cache_key}\n{track}"),
             None => cache_key.to_owned(),
         };
+        if let (Some(_), Some(route)) = (track, route) {
+            if let Ok(json) = serde_json::to_string(route) {
+                contents.push('\n');
+                contents.push_str(&json);
+            }
+        }
         fs::write(&self.configured_marker, contents).map_err(|_| Sub2ApiError::CredentialStorage)
     }
 
-    /// Records the track of a configuration read from the credential store, so markers written
-    /// before tracks were recorded catch up on the first read instead of staying unknown.
+    /// Records the track and route of a configuration read from the credential store, so markers
+    /// written before they were recorded catch up on the first read instead of staying unknown.
     ///
-    /// Only an unknown track is filled in: a refresh may have read the configuration just before
-    /// a save or removal, and must not restore the old track or the removed marker.
+    /// Only unknown fields are filled in: a refresh may have read the configuration just before
+    /// a save or removal, and must not restore the old metadata or the removed marker.
     fn remember_track(&self, config: &StoredConfig) {
         let Ok(mut cached) = self.track.lock() else {
             return;
         };
-        if cached.is_some() || !self.configured.load(Ordering::SeqCst) {
+        if (cached.0.is_some() && cached.1.is_some()) || !self.configured.load(Ordering::SeqCst) {
             return;
         }
         let track = track_provider_id(config.mode, config.upstream);
+        let route = MarkerRoute::from_config(config);
         if self
-            .write_configuration_marker(config.cache_key(), Some(track))
+            .write_configuration_marker(config.cache_key(), Some(track), Some(&route))
             .is_ok()
         {
-            *cached = Some(track);
+            *cached = (Some(track), Some(route));
         }
     }
 
@@ -627,7 +641,18 @@ impl UsageProvider for Sub2ApiProvider {
         if !self.configured.load(Ordering::SeqCst) {
             return None;
         }
-        self.track.lock().ok().and_then(|cached| *cached)
+        self.track.lock().ok().and_then(|cached| cached.0)
+    }
+
+    fn unofficial_route(&self) -> Option<super::UnofficialRoute> {
+        if !self.configured.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.track
+            .lock()
+            .ok()
+            .and_then(|cached| cached.1.clone())
+            .map(MarkerRoute::into_unofficial_route)
     }
 
     fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {

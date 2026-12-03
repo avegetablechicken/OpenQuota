@@ -460,6 +460,15 @@ pub(crate) fn show_linux_panel(
 fn show_panel(window: &WebviewWindow) -> tauri::Result<()> {
     window.show()?;
     let _ = window.emit("main-window-shown", ());
+    let app = window.app_handle();
+    if let (Some(service), Some(settings)) = (
+        app.try_state::<Arc<crate::service::ProviderService>>(),
+        app.try_state::<Arc<crate::settings::SettingsService>>(),
+    ) {
+        let state = service.state();
+        let _ = app.emit("usage-state", &state);
+        crate::tray_presentation::update(app, &state, &settings.get(), settings.registry());
+    }
     Ok(())
 }
 

@@ -180,6 +180,8 @@ export interface ProviderViewState {
 
 export interface UsageViewState {
   providers: Record<string, ProviderViewState>;
+  inactiveProviderIds?: string[];
+  activeProviderUpstreams?: Record<string, string>;
   lastFullRefreshAt?: string | null;
   refreshIntervalSeconds?: number;
 }
@@ -338,6 +340,7 @@ export interface AppSettings {
   /** Proxy URL or "direct"; absent entries use system routing. */
   providerProxies?: Record<string, string>;
   showTotalSpend: boolean;
+  strictActiveConfiguration?: boolean;
   theme: 'system' | 'light' | 'dark';
   density: 'default' | 'compact';
   reduceAnimations: boolean;

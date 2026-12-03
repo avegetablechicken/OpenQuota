@@ -163,7 +163,7 @@ pub fn update(
             &tray,
             mac_menu_bar_presentation(&groups, settings.menu_bar_style),
         );
-        let menu = menu_bar_menu(&groups, settings, registry);
+        let menu = menu_bar_menu(&groups, state, settings, registry);
         if app
             .try_state::<MenuBarMenuState>()
             .is_some_and(|state| state.replace(menu))
@@ -263,21 +263,31 @@ fn displayed_metrics(
 #[cfg(target_os = "macos")]
 fn menu_bar_menu(
     groups: &[TrayGroup],
+    state: &UsageViewState,
     settings: &AppSettings,
     registry: &ProviderRegistry,
 ) -> MenuBarMenu {
     MenuBarMenu {
         shown: menu_bar_items(groups, settings, registry),
-        providers: menu_bar_providers(settings, registry),
+        providers: menu_bar_providers_for_state(state, settings, registry),
     }
 }
 
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(test), allow(dead_code))]
 fn menu_bar_providers(settings: &AppSettings, registry: &ProviderRegistry) -> Vec<MenuBarProvider> {
-    settings
-        .providers
-        .iter()
-        .filter(|provider| provider.enabled)
+    menu_bar_providers_for_state(&UsageViewState::default(), settings, registry)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn menu_bar_providers_for_state(
+    state: &UsageViewState,
+    settings: &AppSettings,
+    registry: &ProviderRegistry,
+) -> Vec<MenuBarProvider> {
+    state
+        .ordered_visible_providers(settings)
+        .into_iter()
         .filter_map(|provider| {
             let definition = registry.definition(&provider.id)?;
             let policy = crate::metric_policy::MetricPolicy::for_provider(registry, &provider.id);
@@ -430,10 +440,9 @@ fn resolved_groups(
     settings: &AppSettings,
     registry: &ProviderRegistry,
 ) -> Vec<TrayGroup> {
-    settings
-        .providers
-        .iter()
-        .filter(|provider| provider.enabled)
+    state
+        .ordered_visible_providers(settings)
+        .into_iter()
         .filter_map(|provider| {
             let definition = registry.definition(&provider.id)?;
             let snapshot = state
@@ -1088,8 +1097,7 @@ mod tests {
                 )]
                 .into_iter()
                 .collect(),
-                last_full_refresh_at: None,
-                refresh_interval_seconds: crate::policy::REFRESH_INTERVAL.as_secs(),
+                ..UsageViewState::default()
             };
 
             settings.menu_bar_style = crate::models::MenuBarStyle::Icon;
@@ -1225,8 +1233,7 @@ mod tests {
         };
         let state = UsageViewState {
             providers: [("codex".into(), provider_state)].into_iter().collect(),
-            last_full_refresh_at: None,
-            refresh_interval_seconds: crate::policy::REFRESH_INTERVAL.as_secs(),
+            ..UsageViewState::default()
         };
         let catalog = ProviderRegistry::from_definitions(vec![codex::definition()]).unwrap();
         let groups = resolved_groups(
@@ -1399,8 +1406,7 @@ mod tests {
             )]
             .into_iter()
             .collect(),
-            last_full_refresh_at: None,
-            refresh_interval_seconds: crate::policy::REFRESH_INTERVAL.as_secs(),
+            ..UsageViewState::default()
         };
 
         let groups = resolved_groups(&state, &settings, &registry);

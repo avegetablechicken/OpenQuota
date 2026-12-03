@@ -332,10 +332,53 @@ impl StoredConfig {
     }
 }
 
-/// Reads a configuration marker as its cache key and, when recorded, its track id.
+/// Non-secret routing metadata mirrored in the configuration marker so active-configuration
+/// detection never waits on the credential store.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MarkerRoute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) upstream: Option<Sub2ApiUpstream>,
+    pub(super) base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) named_provider: Option<String>,
+}
+
+impl MarkerRoute {
+    pub(super) fn from_config(config: &StoredConfig) -> Self {
+        let custom = config.custom_base_url_in_effect();
+        let upstream = match config.mode {
+            Sub2ApiMode::Admin => Some(config.upstream),
+            Sub2ApiMode::Subscription if !custom => {
+                Some(config.provider_source.unwrap_or(config.upstream))
+            }
+            Sub2ApiMode::Subscription => None,
+        };
+        let named_provider = (!custom && !config.codex_provider.trim().is_empty())
+            .then(|| config.codex_provider.trim().to_owned());
+        Self {
+            upstream,
+            base_url: config.base_url.clone(),
+            named_provider,
+        }
+    }
+
+    pub(super) fn into_unofficial_route(self) -> crate::providers::UnofficialRoute {
+        crate::providers::UnofficialRoute {
+            kind: crate::providers::UnofficialConnectionKind::Sub2Api,
+            upstream: self.upstream,
+            base_url: self.base_url,
+            named_provider: self.named_provider,
+        }
+    }
+}
+
+/// Reads a configuration marker as its cache key, track id, and optional routing metadata.
 ///
-/// Markers written before tracks were recorded hold only the cache key (or `configured`).
-pub(super) fn parse_configuration_marker(contents: &str) -> (&str, Option<&'static str>) {
+/// Markers written before tracks or routes were recorded hold only the first 1-2 lines.
+pub(super) fn parse_configuration_marker(
+    contents: &str,
+) -> (&str, Option<&'static str>, Option<MarkerRoute>) {
     let mut lines = contents.lines();
     let cache_key = lines.next().unwrap_or_default();
     let track = match lines.next() {
@@ -347,7 +390,11 @@ pub(super) fn parse_configuration_marker(contents: &str) -> (&str, Option<&'stat
         None => None,
     }
     .map(|(mode, upstream)| track_provider_id(mode, upstream));
-    (cache_key, track)
+    let route = lines
+        .next()
+        .filter(|line| !line.trim().is_empty())
+        .and_then(|line| serde_json::from_str::<MarkerRoute>(line).ok());
+    (cache_key, track, route)
 }
 
 fn normalized_base_url_text(value: &str) -> Result<String, Sub2ApiError> {

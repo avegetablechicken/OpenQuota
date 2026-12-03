@@ -31,14 +31,67 @@ const PROVIDER_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 #[serde(rename_all = "camelCase")]
 pub struct UsageViewState {
     pub providers: BTreeMap<String, ProviderViewState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inactive_provider_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_provider_upstreams: BTreeMap<String, String>,
     pub last_full_refresh_at: Option<chrono::DateTime<Utc>>,
     pub refresh_interval_seconds: u64,
+}
+
+impl UsageViewState {
+    pub fn is_visible_for_settings(
+        &self,
+        settings: &crate::models::AppSettings,
+        provider_id: &str,
+    ) -> bool {
+        !settings.strict_active_configuration
+            || !self
+                .inactive_provider_ids
+                .iter()
+                .any(|id| id == provider_id)
+    }
+
+    /// Enabled providers in display order. When strict active-configuration mode is enabled,
+    /// active unofficial providers take the position of the official provider they replace.
+    pub fn ordered_visible_providers<'a>(
+        &self,
+        settings: &'a crate::models::AppSettings,
+    ) -> Vec<&'a crate::models::ProviderLayout> {
+        let mut indexed: Vec<(usize, &'a crate::models::ProviderLayout)> = settings
+            .providers
+            .iter()
+            .enumerate()
+            .filter(|(_, provider)| {
+                provider.enabled && self.is_visible_for_settings(settings, &provider.id)
+            })
+            .collect();
+        if settings.strict_active_configuration && !self.active_provider_upstreams.is_empty() {
+            let official_positions: HashMap<&str, usize> = settings
+                .providers
+                .iter()
+                .enumerate()
+                .map(|(index, provider)| (provider.id.as_str(), index))
+                .collect();
+            indexed.sort_by_key(|(original_index, provider)| {
+                let anchor_index = self
+                    .active_provider_upstreams
+                    .get(&provider.id)
+                    .and_then(|official_id| official_positions.get(official_id.as_str()).copied())
+                    .unwrap_or(*original_index);
+                (anchor_index, *original_index)
+            });
+        }
+        indexed.into_iter().map(|(_, provider)| provider).collect()
+    }
 }
 
 impl Default for UsageViewState {
     fn default() -> Self {
         Self {
             providers: BTreeMap::new(),
+            inactive_provider_ids: Vec::new(),
+            active_provider_upstreams: BTreeMap::new(),
             last_full_refresh_at: None,
             refresh_interval_seconds: REFRESH_INTERVAL.as_secs(),
         }
@@ -172,8 +225,11 @@ impl ProviderService {
             .ok()
             .and_then(|value| value.to_owned());
         let refresh_interval_seconds = self.refresh_interval().as_secs();
+        let active_config = crate::active_config::resolve_active_config(&self.registry);
         UsageViewState {
             providers,
+            inactive_provider_ids: active_config.inactive_provider_ids,
+            active_provider_upstreams: active_config.active_provider_upstreams,
             last_full_refresh_at,
             refresh_interval_seconds,
         }

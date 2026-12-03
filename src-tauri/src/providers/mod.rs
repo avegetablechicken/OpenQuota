@@ -112,6 +112,24 @@ impl ProviderError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnofficialConnectionKind {
+    Sub2Api,
+    CliProxyApi,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnofficialRoute {
+    pub kind: UnofficialConnectionKind,
+    /// Specific upstream this card/connection targets, or None for a Sub2API subscription with
+    /// a custom Base URL that may serve whichever upstream routes to it.
+    pub upstream: Option<upstream_accounts::Upstream>,
+    /// Normalized server or gateway base URL.
+    pub base_url: String,
+    /// Optional named Codex model_provider or Claude settings name.
+    pub named_provider: Option<String>,
+}
+
 /// A reset credit a provider's snapshot offered, as the card names it to claim it.
 #[derive(Debug, Clone)]
 pub struct ResetCreditClaim {
@@ -185,6 +203,12 @@ pub trait UsageProvider: Send + Sync {
     }
 
     fn upstream_provider_id(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Non-secret routing metadata for unofficial (Sub2API / CLIProxyAPI) connections,
+    /// read from memory/marker without touching the credential store.
+    fn unofficial_route(&self) -> Option<UnofficialRoute> {
         None
     }
 

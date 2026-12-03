@@ -138,6 +138,9 @@ struct Server {
     number: usize,
     marker: PathBuf,
     configured: AtomicBool,
+    /// The server's normalized root address, mirrored in the marker so active-configuration
+    /// detection never touches the credential store.
+    address: Mutex<Option<String>>,
     /// Moves on with each save and removal, so a reading of the old connection is not kept for
     /// the new one.
     generation: AtomicU64,
@@ -166,6 +169,25 @@ impl Server {
             .collect()
     }
 
+    fn cached_address(&self) -> Option<String> {
+        if !self.configured.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.address.lock().ok().and_then(|cached| cached.clone())
+    }
+
+    fn remember_address(&self, address: &str) {
+        let Ok(mut cached) = self.address.lock() else {
+            return;
+        };
+        if cached.is_some() || !self.configured.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.write_marker(address).is_ok() {
+            *cached = Some(address.to_owned());
+        }
+    }
+
     fn load(&self) -> Result<Option<StoredServer>, CliProxyApiError> {
         let Some(bytes) = self
             .store
@@ -175,9 +197,10 @@ impl Server {
             return Ok(None);
         };
         let bytes = Zeroizing::new(bytes);
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| CliProxyApiError::CredentialStorage)
+        let server: StoredServer =
+            serde_json::from_slice(&bytes).map_err(|_| CliProxyApiError::CredentialStorage)?;
+        self.remember_address(&server.address);
+        Ok(Some(server))
     }
 
     fn save(&self, server: &StoredServer) -> Result<(), CliProxyApiError> {
@@ -187,26 +210,38 @@ impl Server {
         self.store
             .write(&self.account(), bytes.as_slice())
             .map_err(|_| CliProxyApiError::CredentialStorage)?;
-        self.set_configured(true)
+        self.set_configured(Some(&server.address))
     }
 
     fn delete(&self) -> Result<(), CliProxyApiError> {
         self.store
             .delete(&self.account())
             .map_err(|_| CliProxyApiError::CredentialStorage)?;
-        self.set_configured(false)
+        self.set_configured(None)
     }
 
-    fn set_configured(&self, configured: bool) -> Result<(), CliProxyApiError> {
+    fn write_marker(&self, address: &str) -> Result<(), CliProxyApiError> {
+        let parent = self
+            .marker
+            .parent()
+            .ok_or(CliProxyApiError::CredentialStorage)?;
+        fs::create_dir_all(parent).map_err(|_| CliProxyApiError::CredentialStorage)?;
+        let contents = if address.is_empty() {
+            "configured".to_owned()
+        } else {
+            format!("configured\n{address}")
+        };
+        fs::write(&self.marker, contents).map_err(|_| CliProxyApiError::CredentialStorage)
+    }
+
+    fn set_configured(&self, address: Option<&str>) -> Result<(), CliProxyApiError> {
+        let mut cached = self
+            .address
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.generation.fetch_add(1, Ordering::SeqCst);
-        if configured {
-            let parent = self
-                .marker
-                .parent()
-                .ok_or(CliProxyApiError::CredentialStorage)?;
-            fs::create_dir_all(parent).map_err(|_| CliProxyApiError::CredentialStorage)?;
-            fs::write(&self.marker, b"configured")
-                .map_err(|_| CliProxyApiError::CredentialStorage)?;
+        if let Some(address) = address {
+            self.write_marker(address)?;
         } else {
             match fs::remove_file(&self.marker) {
                 Ok(()) => {}
@@ -214,7 +249,8 @@ impl Server {
                 Err(_) => return Err(CliProxyApiError::CredentialStorage),
             }
         }
-        self.configured.store(configured, Ordering::SeqCst);
+        *cached = address.map(str::to_owned);
+        self.configured.store(address.is_some(), Ordering::SeqCst);
         Ok(())
     }
 
@@ -530,6 +566,17 @@ impl UsageProvider for CliProxyApiProvider {
         self.configured().then_some(self.upstream.provider_id())
     }
 
+    fn unofficial_route(&self) -> Option<super::UnofficialRoute> {
+        self.server
+            .cached_address()
+            .map(|base_url| super::UnofficialRoute {
+                kind: super::UnofficialConnectionKind::CliProxyApi,
+                upstream: Some(self.upstream),
+                base_url,
+                named_provider: None,
+            })
+    }
+
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
         Ok(self.refresh_snapshot()?)
     }
@@ -555,9 +602,22 @@ impl CliProxyApiProviders {
                     format!("server@{number}")
                 };
                 let marker = marker_directory.join(format!("{name}.configured"));
+                let configured = marker.is_file();
+                let address = configured
+                    .then(|| fs::read_to_string(&marker).ok())
+                    .flatten()
+                    .and_then(|contents| {
+                        contents
+                            .lines()
+                            .nth(1)
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(str::to_owned)
+                    });
                 Arc::new(Server {
                     number,
-                    configured: AtomicBool::new(marker.is_file()),
+                    configured: AtomicBool::new(configured),
+                    address: Mutex::new(address),
                     marker,
                     generation: AtomicU64::new(0),
                     store: store.clone(),

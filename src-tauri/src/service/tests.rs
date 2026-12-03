@@ -47,6 +47,8 @@ fn usage_refresh_interval_follows_actual_snapshot_changes() {
         )]
         .into_iter()
         .collect(),
+        inactive_provider_ids: Vec::new(),
+        active_provider_upstreams: std::collections::BTreeMap::new(),
         last_full_refresh_at: None,
         refresh_interval_seconds: REFRESH_INTERVAL.as_secs(),
     };

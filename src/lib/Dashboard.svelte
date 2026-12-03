@@ -279,15 +279,35 @@
   let demandMorphing = $state(false);
   let usageViewMode = $state<UsageViewMode>('all');
   let demandMorphTimer: ReturnType<typeof setTimeout> | undefined;
-  const enabledProviders = $derived(
-    settings.providers.filter(
-      (provider) =>
-        provider.enabled &&
-        catalog.provider(provider.id) &&
-        // A CLIProxyAPI card shows only once its server's connection is saved.
-        (provider.detected || !isCliProxyApiProvider(provider.id)),
-    ),
-  );
+  const strictActiveConfiguration = $derived(settings.strictActiveConfiguration ?? true);
+  function strictOrderAnchorId(providerId: string): string {
+    return viewState.activeProviderUpstreams?.[providerId] ?? providerId;
+  }
+  const enabledProviders = $derived.by(() => {
+    const indexed = settings.providers
+      .map((provider, index) => ({ provider, index }))
+      .filter(
+        ({ provider }) =>
+          provider.enabled &&
+          catalog.provider(provider.id) &&
+          // A CLIProxyAPI card shows only once its server's connection is saved.
+          (provider.detected || !isCliProxyApiProvider(provider.id)) &&
+          (!strictActiveConfiguration ||
+            !(viewState.inactiveProviderIds?.includes(provider.id) ?? false)),
+      );
+    if (!strictActiveConfiguration) return indexed.map(({ provider }) => provider);
+    const officialOrder = new Map(
+      settings.providers.map((provider, index) => [provider.id, index]),
+    );
+    return indexed
+      .sort((left, right) => {
+        const leftAnchor = officialOrder.get(strictOrderAnchorId(left.provider.id)) ?? left.index;
+        const rightAnchor =
+          officialOrder.get(strictOrderAnchorId(right.provider.id)) ?? right.index;
+        return leftAnchor - rightAnchor || left.index - right.index;
+      })
+      .map(({ provider }) => provider);
+  });
   const providerParts = $derived(
     enabledProviders.flatMap((provider) => {
       const state = viewState.providers[provider.id];
@@ -494,7 +514,21 @@
   onDestroy(() => window.clearTimeout(demandMorphTimer));
   function reorderProvider(draggedKey: string, targetKey: string) {
     if (draggedKey === targetKey) return;
-    const ids = (key: string) => dashboardSlots.find((slot) => slot.key === key)?.ids ?? [key];
+    const ids = (key: string) => {
+      const slot = dashboardSlots.find((item) => item.key === key);
+      if (strictActiveConfiguration && slot) {
+        // Move the official provider anchor(s) so strict official-order sorting reflects the drag.
+        const anchors = [
+          ...new Set(
+            slot.parts
+              .map((part) => strictOrderAnchorId(part.provider.id))
+              .filter((id) => settings.providers.some((provider) => provider.id === id)),
+          ),
+        ];
+        if (anchors.length > 0) return anchors;
+      }
+      return slot?.ids ?? [key];
+    };
     const providers = moveProviderBlock(settings.providers, ids(draggedKey), ids(targetKey));
     if (providers) onCustomizationChange({ ...settings, providers });
   }

@@ -726,7 +726,9 @@ fn old_admin_billing_markers_never_restore_mixed_price_snapshots() {
         storage
             .save_snapshot_for_identity(&old_snapshot, Some(key))
             .unwrap();
-        provider.write_configuration_marker(key, None).unwrap();
+        provider
+            .write_configuration_marker(key, None, None)
+            .unwrap();
         provider
             .configured
             .store(true, std::sync::atomic::Ordering::SeqCst);
