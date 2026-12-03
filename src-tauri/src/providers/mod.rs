@@ -28,8 +28,8 @@ pub use local_usage::log_usage::ScannedUsage;
 pub use registry::ProviderRegistry;
 
 use crate::models::{
-    ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderSnapshot, ResetClaimOutcome,
-    ResetCreditKind,
+    ApiKeyStatus, ProviderDefinition, ProviderErrorKind, ProviderLink, ProviderSnapshot,
+    ResetClaimOutcome, ResetCreditKind,
 };
 
 pub fn provider_family(provider_id: &str) -> &str {
@@ -164,6 +164,12 @@ pub trait UsageProvider: Send + Sync {
 
     fn display_name(&self) -> String {
         self.definition().display_name
+    }
+
+    /// Dynamic links for this provider when they depend on runtime configuration (such as a
+    /// self-hosted server's Base URL). Returns `None` to use [`ProviderDefinition::links`].
+    fn dynamic_links(&self) -> Option<Vec<ProviderLink>> {
+        None
     }
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {

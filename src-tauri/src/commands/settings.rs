@@ -12,7 +12,8 @@ use crate::{
     commands::usage::publish_refresh_progress,
     desktop_integration::DesktopIntegration,
     models::{
-        AppSettings, MenuBarStyle, MetricPolicyView, SettingsViewState, UpdateFrequency,
+        AppSettings, MenuBarStyle, MetricPolicyView, ProviderLink, SettingsViewState,
+        UpdateFrequency,
         UsageDisplay, WindowMode,
     },
     notifications::{finish_refresh, permission as notification_permission},
@@ -628,10 +629,16 @@ pub(crate) fn settings_view_state(app: &AppHandle, service: &SettingsService) ->
 }
 
 /// The settings a refresh or a credential read can change behind the frontend's back: the
-/// account revision, and each Card's metric policy, which changes when a Sub2API connection's
-/// Track is first read.
+/// account revision, each Card's metric policy, and dynamic provider links, which change when a
+/// Sub2API connection's Track or route is first read.
+type ObservedSettings = (
+    u64,
+    BTreeMap<String, MetricPolicyView>,
+    BTreeMap<String, Vec<ProviderLink>>,
+);
+
 pub(crate) struct SettingsWatch {
-    seen: Mutex<(u64, BTreeMap<String, MetricPolicyView>)>,
+    seen: Mutex<ObservedSettings>,
 }
 
 static SETTINGS_WATCH_EMIT_LOCK: Mutex<()> = Mutex::new(());
@@ -643,10 +650,11 @@ impl SettingsWatch {
         }
     }
 
-    fn observe(service: &SettingsService) -> (u64, BTreeMap<String, MetricPolicyView>) {
+    fn observe(service: &SettingsService) -> ObservedSettings {
         (
             service.account_revision(),
             crate::metric_policy::views(service.registry()),
+            service.registry().dynamic_provider_links(),
         )
     }
 

@@ -41,14 +41,15 @@ pub async fn probe_provider_proxy(
         .map_err(|_| "The proxy exit location could not be detected.".to_owned())?
 }
 
-fn resolve_provider_link<'a>(
-    registry: &'a ProviderRegistry,
+fn resolve_provider_link(
+    registry: &ProviderRegistry,
     provider_id: &str,
     link_index: usize,
-) -> Result<&'a ProviderLink, String> {
+) -> Result<ProviderLink, String> {
     registry
-        .definition(provider_id)
-        .and_then(|provider| provider.links.get(link_index))
+        .links(provider_id)
+        .into_iter()
+        .nth(link_index)
         .ok_or_else(|| "That provider link is unavailable.".to_owned())
 }
 
@@ -592,6 +593,54 @@ mod tests {
         );
         assert!(resolve_provider_link(&registry, "provider", 1).is_err());
         assert!(resolve_provider_link(&registry, "unknown", 0).is_err());
+    }
+
+    #[test]
+    fn resolves_dynamic_links_and_filters_unsafe_schemes() {
+        struct DynamicLinkProvider {
+            links: Vec<ProviderLink>,
+        }
+
+        impl UsageProvider for DynamicLinkProvider {
+            fn definition(&self) -> ProviderDefinition {
+                let mut definition = registry().definition("provider").unwrap().clone();
+                definition.links.clear();
+                definition
+            }
+
+            fn has_local_credentials(&self) -> bool {
+                true
+            }
+
+            fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
+                unreachable!()
+            }
+
+            fn dynamic_links(&self) -> Option<Vec<ProviderLink>> {
+                Some(self.links.clone())
+            }
+        }
+
+        let registry = ProviderRegistry::new(vec![std::sync::Arc::new(DynamicLinkProvider {
+            links: vec![
+                ProviderLink::new("Unsafe", "javascript:alert(1)"),
+                ProviderLink::new("Dashboard", "https://sub2api.example.com"),
+            ],
+        })])
+        .unwrap();
+
+        assert_eq!(
+            resolve_provider_link(&registry, "provider", 0).unwrap(),
+            ProviderLink::new("Dashboard", "https://sub2api.example.com")
+        );
+        assert!(resolve_provider_link(&registry, "provider", 1).is_err());
+        assert_eq!(
+            registry.dynamic_provider_links().get("provider"),
+            Some(&vec![ProviderLink::new(
+                "Dashboard",
+                "https://sub2api.example.com"
+            )])
+        );
     }
 
     #[test]

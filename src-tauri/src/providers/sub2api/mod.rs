@@ -35,7 +35,9 @@ use chrono::Utc;
 use reqwest::StatusCode;
 use zeroize::Zeroizing;
 
-use crate::models::{ProviderDefinition, ProviderSnapshot, UsageHistories, UsageHistory};
+use crate::models::{
+    ProviderDefinition, ProviderLink, ProviderSnapshot, UsageHistories, UsageHistory,
+};
 use crate::storage::Storage;
 
 use client::{
@@ -653,6 +655,15 @@ impl UsageProvider for Sub2ApiProvider {
             .ok()
             .and_then(|cached| cached.1.clone())
             .map(MarkerRoute::into_unofficial_route)
+    }
+
+    fn dynamic_links(&self) -> Option<Vec<ProviderLink>> {
+        let links = self
+            .unofficial_route()
+            .and_then(|route| ProviderLink::new("Dashboard", &route.base_url).visible())
+            .into_iter()
+            .collect();
+        Some(links)
     }
 
     fn refresh_for_service(&self) -> Result<super::ProviderRefresh, ProviderError> {

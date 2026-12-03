@@ -21,7 +21,11 @@ const policies = {
   unknown: policy(null, ['session', 'spark', 'weekly', 'sonnet']),
 };
 
-function dashboard(source: keyof typeof policies = 'subscription', pins = ['session', 'spark']) {
+function dashboard(
+  source: keyof typeof policies = 'subscription',
+  pins = ['session', 'spark'],
+  providerLinks: Record<string, { label: string; url: string }[]> = {},
+) {
   const definitions: MetricDefinition[] = ['session', 'spark', 'weekly', 'daily', 'sonnet'].map(
     (id) => ({
       id: `sub2api.${id}`,
@@ -92,6 +96,7 @@ function dashboard(source: keyof typeof policies = 'subscription', pins = ['sess
     snapshot.accounts = [{ id: '1', name: 'Account', snapshot: { ...snapshot } }];
   }
   const onCustomizationChange = vi.fn();
+  const onOpenProviderLink = vi.fn();
   const now = Date.parse(snapshot.refreshedAt);
   const rendered = render(Dashboard, {
     settings,
@@ -99,6 +104,7 @@ function dashboard(source: keyof typeof policies = 'subscription', pins = ['sess
     now,
     renamableProviderIds: [],
     metricPolicies: { sub2api: policies[source] },
+    providerLinks,
     reducedMotion: true,
     viewState: {
       providers: {
@@ -127,12 +133,20 @@ function dashboard(source: keyof typeof policies = 'subscription', pins = ['sess
     onShare: vi.fn(),
     onShareTotal: vi.fn(),
     onRefresh: vi.fn(),
-    onOpenProviderLink: vi.fn(),
+    onOpenProviderLink,
     onContentMorph: vi.fn(),
     onInstallUpdate: vi.fn(),
     onOpenUpdatePage: vi.fn(),
   });
-  return { ...rendered, settings, snapshot, catalog, now, onCustomizationChange };
+  return {
+    ...rendered,
+    settings,
+    snapshot,
+    catalog,
+    now,
+    onCustomizationChange,
+    onOpenProviderLink,
+  };
 }
 
 it('hides retained admin metrics in subscriptions without changing saved preferences', () => {
@@ -200,4 +214,13 @@ it('hides what no administrator track reports while the track is unknown', () =>
   dashboard('unknown');
   expect(screen.queryByRole('group', { name: 'daily options' })).not.toBeInTheDocument();
   expect(screen.getByRole('group', { name: 'weekly options' })).toBeInTheDocument();
+});
+
+it('shows and opens the Sub2API Dashboard link from dynamic provider links', async () => {
+  const { onOpenProviderLink } = dashboard('subscription', ['session', 'spark'], {
+    sub2api: [{ label: 'Dashboard', url: 'https://sub2api.example.com' }],
+  });
+  const linkButton = screen.getByRole('button', { name: 'Dashboard, opens in browser' });
+  await fireEvent.click(linkButton);
+  expect(onOpenProviderLink).toHaveBeenCalledWith('sub2api', 0);
 });

@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::models::{
-    AppSettings, MetricSection, MetricSource, ProviderCatalog, ProviderDefinition,
+    AppSettings, MetricSection, MetricSource, ProviderCatalog, ProviderDefinition, ProviderLink,
 };
 
 use super::{CacheIdentity, UsageProvider};
@@ -144,6 +144,39 @@ impl ProviderRegistry {
         self.runtimes
             .get(id)
             .and_then(|runtime| runtime.unofficial_route())
+    }
+
+    pub fn links(&self, id: &str) -> Vec<ProviderLink> {
+        if let Some(links) = self
+            .runtimes
+            .get(id)
+            .and_then(|runtime| runtime.dynamic_links())
+        {
+            return links
+                .into_iter()
+                .filter_map(|link| link.visible())
+                .collect();
+        }
+        self.definition(id)
+            .map(|definition| definition.links.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn dynamic_provider_links(&self) -> BTreeMap<String, Vec<ProviderLink>> {
+        self.catalog
+            .providers
+            .iter()
+            .filter_map(|definition| {
+                let links = self
+                    .runtimes
+                    .get(&definition.id)?
+                    .dynamic_links()?
+                    .into_iter()
+                    .filter_map(|link| link.visible())
+                    .collect::<Vec<_>>();
+                (!links.is_empty()).then(|| (definition.id.clone(), links))
+            })
+            .collect()
     }
 
     pub fn observed_account_provider_ids(&self) -> Vec<String> {

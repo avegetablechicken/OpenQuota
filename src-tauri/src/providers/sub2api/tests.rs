@@ -2431,3 +2431,37 @@ fn subscription_accepts_explicit_empty_history_and_today_only_responses() {
         }
     }
 }
+
+#[test]
+fn configured_sub2api_exposes_dashboard_link_from_its_base_url() {
+    let directory = tempdir().unwrap();
+    let marker = directory.path().join("sub2api.configured");
+    let unconfigured = Sub2ApiProvider::new("sub2api".into(), "Sub2API".into(), marker.clone(), false);
+    assert_eq!(unconfigured.dynamic_links(), Some(Vec::new()));
+
+    let config = admin_config(
+        "https://sub2api.example.com".into(),
+        super::Sub2ApiUpstream::Codex,
+    );
+    unconfigured.set_configuration_marker(Some(&config)).unwrap();
+    assert_eq!(
+        unconfigured.dynamic_links(),
+        Some(vec![crate::models::ProviderLink::new(
+            "Dashboard",
+            "https://sub2api.example.com"
+        )])
+    );
+
+    // Reloading from disk keeps the Dashboard link without touching the credential store.
+    let reloaded = Sub2ApiProvider::new("sub2api".into(), "Sub2API".into(), marker, true);
+    assert_eq!(
+        reloaded.dynamic_links(),
+        Some(vec![crate::models::ProviderLink::new(
+            "Dashboard",
+            "https://sub2api.example.com"
+        )])
+    );
+
+    reloaded.set_configuration_marker(None).unwrap();
+    assert_eq!(reloaded.dynamic_links(), Some(Vec::new()));
+}

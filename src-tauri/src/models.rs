@@ -1081,6 +1081,9 @@ pub struct SettingsViewState {
     pub renamable_provider_ids: Vec<String>,
     /// Each provider's metric policy, by provider id.
     pub metric_policies: BTreeMap<String, MetricPolicyView>,
+    /// Dynamic links for providers whose URLs come from runtime configuration, by provider id.
+    #[serde(default)]
+    pub provider_links: BTreeMap<String, Vec<ProviderLink>>,
     pub notification_permission: String,
     pub integration_error: Option<String>,
     pub tray_available: bool,

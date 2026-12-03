@@ -47,6 +47,7 @@
     MetricLayout,
     MetricPolicy,
     ProviderLayout,
+    ProviderLink,
     ProviderSnapshot,
     UpdateProgress,
     UpdateFailure,
@@ -64,6 +65,7 @@
     catalog: ProviderCatalogIndex;
     renamableProviderIds: string[];
     metricPolicies: Record<string, MetricPolicy>;
+    providerLinks?: Record<string, ProviderLink[]>;
     onSettingsChange: (settings: AppSettings) => void;
     onCustomizationChange: (settings: AppSettings) => void;
     onReorderStart: () => void;
@@ -98,6 +100,7 @@
     catalog,
     renamableProviderIds,
     metricPolicies,
+    providerLinks = {},
     onSettingsChange,
     onCustomizationChange,
     onReorderStart,
@@ -391,7 +394,7 @@
             snapshot.usageHistories,
             usageViewMode,
           );
-          const links = catalog.provider(provider.id)?.links ?? [];
+          const links = providerLinks[provider.id] ?? catalog.provider(provider.id)?.links ?? [];
           return {
             provider,
             state,

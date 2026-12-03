@@ -402,6 +402,7 @@ export interface SettingsViewState {
   accountRevision: number;
   renamableProviderIds: string[];
   metricPolicies: Record<string, MetricPolicy>;
+  providerLinks?: Record<string, ProviderLink[]>;
   notificationPermission: 'granted' | 'denied' | 'prompt' | 'unavailable';
   integrationError: string | null;
   trayAvailable: boolean;

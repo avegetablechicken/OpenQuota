@@ -1110,6 +1110,7 @@
                 {catalog}
                 renamableProviderIds={settingsState.renamableProviderIds}
                 metricPolicies={settingsState.metricPolicies}
+                providerLinks={settingsState.providerLinks}
                 settings={settingsState.settings}
                 {now}
                 onSettingsChange={saveSettings}

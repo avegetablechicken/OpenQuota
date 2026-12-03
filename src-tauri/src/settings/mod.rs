@@ -762,6 +762,7 @@ impl SettingsService {
             account_revision,
             renamable_provider_ids,
             metric_policies: crate::metric_policy::views(&self.registry),
+            provider_links: self.registry.dynamic_provider_links(),
             notification_permission: notification_permission.into(),
             integration_error,
             tray_available,
