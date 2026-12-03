@@ -78,7 +78,15 @@ function accounts(id: string, names: string[]): ProviderViewState {
 function dashboard(
   providers: Record<string, ProviderViewState>,
   order: ProviderLayout[],
-  { names = {}, renamable = [] }: { names?: Record<string, string>; renamable?: string[] } = {},
+  {
+    names = {},
+    renamable = [],
+    providerLinks = {},
+  }: {
+    names?: Record<string, string>;
+    renamable?: string[];
+    providerLinks?: Record<string, { label: string; url: string }[]>;
+  } = {},
 ) {
   const settings: AppSettings = {
     ...structuredClone(settingsState.settings),
@@ -92,6 +100,7 @@ function dashboard(
     now: Date.parse('2026-07-10T11:00:00Z'),
     renamableProviderIds: renamable,
     metricPolicies: {},
+    providerLinks,
     reducedMotion: true,
     viewState: { providers },
     updateStatus: null,
@@ -225,4 +234,26 @@ it('shows the server name and renames the server from its card or an account', a
   expect(menuLabels()[0]).toBe('Hide Home · Claude');
   await chooseMenuItem('Rename…');
   expect(props.onRenameProvider).toHaveBeenLastCalledWith('cliproxyapi@codex');
+});
+
+it('shows the server Dashboard link once per card instead of once per account', async () => {
+  const { props } = dashboard(servers(), order(), {
+    providerLinks: {
+      'cliproxyapi@codex': [
+        { label: 'Dashboard', url: 'http://127.0.0.1:8317/management.html' },
+      ],
+      'cliproxyapi@claude': [
+        { label: 'Dashboard', url: 'http://127.0.0.1:8317/management.html' },
+      ],
+    },
+  });
+  const card = screen.getByRole('group', { name: 'CLIProxyAPI provider' });
+  expect(within(card).queryAllByRole('button', { name: 'Show more' })).toHaveLength(1);
+  await fireEvent.click(within(card).getByRole('button', { name: 'Show more' }));
+  const linkButtons = within(card).getAllByRole('button', {
+    name: 'Dashboard, opens in browser',
+  });
+  expect(linkButtons).toHaveLength(1);
+  await fireEvent.click(linkButtons[0]);
+  expect(props.onOpenProviderLink).toHaveBeenCalledWith('cliproxyapi@codex', 0);
 });

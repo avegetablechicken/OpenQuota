@@ -822,3 +822,68 @@ fn management_refusals_reach_the_card_worded_as_cliproxyapis() {
         "Configure the CLIProxyAPI server in Customize."
     );
 }
+
+#[test]
+fn configured_cliproxyapi_exposes_management_dashboard_link() {
+    let markers = tempdir().unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let providers = CliProxyApiProviders::with_store(markers.path().to_owned(), store.clone());
+    let codex_id = provider_id(1, Upstream::Codex);
+    let claude_id = provider_id(1, Upstream::Claude);
+
+    assert_eq!(
+        providers
+            .runtimes()
+            .into_iter()
+            .find(|runtime| runtime.definition().id == codex_id)
+            .unwrap()
+            .dynamic_links(),
+        Some(Vec::new())
+    );
+
+    providers
+        .save_config(
+            &codex_id,
+            CliProxyApiConfigInput {
+                address: "http://127.0.0.1:8317/v8/management".into(),
+                management_key: KEY.into(),
+            },
+        )
+        .unwrap();
+
+    let expected = Some(vec![crate::models::ProviderLink::new(
+        "Dashboard",
+        "http://127.0.0.1:8317/management.html",
+    )]);
+    for id in [&codex_id, &claude_id] {
+        let runtime = providers
+            .runtimes()
+            .into_iter()
+            .find(|runtime| runtime.definition().id == *id)
+            .unwrap();
+        assert_eq!(runtime.dynamic_links(), expected);
+    }
+
+    // Reloading from the marker file keeps the Dashboard link without touching the secret store.
+    let reloaded = CliProxyApiProviders::with_store(markers.path().to_owned(), store);
+    assert_eq!(
+        reloaded
+            .runtimes()
+            .into_iter()
+            .find(|runtime| runtime.definition().id == codex_id)
+            .unwrap()
+            .dynamic_links(),
+        expected
+    );
+
+    reloaded.delete_config(&codex_id).unwrap();
+    assert_eq!(
+        reloaded
+            .runtimes()
+            .into_iter()
+            .find(|runtime| runtime.definition().id == codex_id)
+            .unwrap()
+            .dynamic_links(),
+        Some(Vec::new())
+    );
+}

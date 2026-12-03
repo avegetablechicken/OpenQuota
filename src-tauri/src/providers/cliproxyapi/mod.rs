@@ -29,8 +29,8 @@ use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 use crate::models::{
-    AccountSnapshot, ProviderDefinition, ProviderNotice, ProviderNoticeTone, ProviderSnapshot,
-    ResetClaimOutcome, ResetCreditKind, UsageHistories, UsageHistory,
+    AccountSnapshot, ProviderDefinition, ProviderLink, ProviderNotice, ProviderNoticeTone,
+    ProviderSnapshot, ResetClaimOutcome, ResetCreditKind, UsageHistories, UsageHistory,
 };
 use crate::providers::{
     antigravity, claude, codex, grok,
@@ -575,6 +575,19 @@ impl UsageProvider for CliProxyApiProvider {
                 base_url,
                 named_provider: None,
             })
+    }
+
+    fn dynamic_links(&self) -> Option<Vec<ProviderLink>> {
+        let links = self
+            .server
+            .cached_address()
+            .and_then(|address| {
+                let url = format!("{}/management.html", address.trim_end_matches('/'));
+                ProviderLink::new("Dashboard", &url).visible()
+            })
+            .into_iter()
+            .collect();
+        Some(links)
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {

@@ -7,6 +7,7 @@
   import { pointerReorder } from './pointerReorder';
   import ProviderIcon from './ProviderIcon.svelte';
   import ProviderLinks from './ProviderLinks.svelte';
+  import ProviderLinksExpander from './ProviderLinksExpander.svelte';
   import ProviderNoticeRow from './ProviderNoticeRow.svelte';
   import Icon from './Icon.svelte';
   import MetricRenderer from './MetricRenderer.svelte';
@@ -257,6 +258,7 @@
   const providerMessage = (id: string, message: string) =>
     catalog.displayMessage(id, message, providerDisplayName(id));
   const providerSupportsSpend = (id: string) => catalog.supportsSpend(id);
+  const linksForProvider = (id: string) => providerLinks[id] ?? catalog.provider(id)?.links ?? [];
   function emptyProviderSnapshot(providerId: string): ProviderSnapshot {
     return {
       providerId,
@@ -279,6 +281,7 @@
     if (!button.isConnected) providerSection?.focus({ preventScroll: true });
   }
   const accountExpansion = new SvelteMap<string, boolean>();
+  const cardLinksExpansion = new SvelteMap<string, boolean>();
   let demandMorphing = $state(false);
   let usageViewMode = $state<UsageViewMode>('all');
   let demandMorphTimer: ReturnType<typeof setTimeout> | undefined;
@@ -394,7 +397,7 @@
             snapshot.usageHistories,
             usageViewMode,
           );
-          const links = providerLinks[provider.id] ?? catalog.provider(provider.id)?.links ?? [];
+          const links = linksForProvider(provider.id);
           return {
             provider,
             state,
@@ -447,12 +450,17 @@
     return groups.map(({ key, server, parts }) => {
       const [first] = parts;
       if (server === null) {
+        const multiAccount = first.rows.length > 1;
+        const links = linksForProvider(first.provider.id);
         return {
           ...first,
           key,
           server,
           ids: [first.provider.id],
           parts: [{ ...first, upstream: undefined }],
+          multiAccount,
+          cardLinks:
+            multiAccount && links.length > 0 ? { providerId: first.provider.id, links } : null,
           refreshing: Boolean(first.state?.refreshing),
           stale: first.state?.stale ? first.state.snapshot : null,
         };
@@ -471,6 +479,10 @@
       );
       const errors = upstreamParts.flatMap((part) => (part.error ? [part.error] : []));
       const staleState = upstreamParts.find((part) => part.state?.stale && part.state.snapshot);
+      const linkedPart = upstreamParts.find((part) => linksForProvider(part.provider.id).length > 0);
+      const cardLinks = linkedPart
+        ? { providerId: linkedPart.provider.id, links: linksForProvider(linkedPart.provider.id) }
+        : null;
       return {
         key,
         server,
@@ -482,6 +494,8 @@
         displayName: cliProxyApiServerName(server, settings.providerNames),
         rows: upstreamParts.flatMap((part) => part.rows),
         parts: upstreamParts,
+        multiAccount: true,
+        cardLinks,
         visible: upstreamParts.some((part) => part.rows.length > 0 || part.error),
         refreshing: upstreamParts.some((part) => part.state?.refreshing),
         stale: staleState?.state?.snapshot ?? null,
@@ -529,6 +543,10 @@
     } else {
       updateProvider({ ...provider, expanded: !provider.expanded }, false);
     }
+  }
+  function toggleCardLinks(key: string, defaultExpanded: boolean) {
+    startContentMorph();
+    cardLinksExpansion.set(key, !(cardLinksExpansion.get(key) ?? defaultExpanded));
   }
   onDestroy(() => window.clearTimeout(demandMorphTimer));
   function reorderProvider(draggedKey: string, targetKey: string) {
@@ -862,7 +880,7 @@
   />
 {/if}
 
-{#each dashboardSlots as { key: slotKey, server, ids, parts, error, warnings, displayName, rows, visible, refreshing, stale } (slotKey)}
+{#each dashboardSlots as { key: slotKey, server, ids, parts, multiAccount, cardLinks, error, warnings, displayName, rows, visible, refreshing, stale } (slotKey)}
   <div
     class="provider-reorder-shell"
     class:provider-reorder-shell--visible={visible}
@@ -989,6 +1007,10 @@
               {/if}
               {#each rows as { snapshot, accountId, upstreamAccountName, alwaysRows, demandRows, hasDemandSection, links, key, expanded } (key)}
                 {@const compact = Boolean(accountId) && (upstream !== undefined || rows.length > 1)}
+                {@const rowLinks = multiAccount ? [] : links}
+                {@const rowHasDemandSection = multiAccount
+                  ? demandRows.some((row) => row.visible)
+                  : hasDemandSection}
                 <section
                   class:upstream-account={Boolean(accountId)}
                   class:upstream-account--compact={compact}
@@ -1014,7 +1036,7 @@
                         {upstreamAccountName}
                       </h2>
                       {#if snapshot.plan}<span class="plan">{snapshot.plan}</span>{/if}
-                      {#if hasDemandSection}
+                      {#if rowHasDemandSection}
                         <button
                           class="upstream-account-toggle"
                           type="button"
@@ -1108,7 +1130,7 @@
                       {/if}
                     </div>
                   {/each}
-                  {#if hasDemandSection}
+                  {#if rowHasDemandSection}
                     <div class="demand-section-slot" transition:slide={springMotion(reducedMotion)}>
                       {#if !compact}
                         <button
@@ -1207,9 +1229,9 @@
                               {/if}
                             </div>
                           {/each}
-                          {#if links.length > 0}
+                          {#if rowLinks.length > 0}
                             <ProviderLinks
-                              {links}
+                              links={rowLinks}
                               onOpen={(linkIndex) => onOpenProviderLink(provider.id, linkIndex)}
                             />
                           {/if}
@@ -1220,6 +1242,16 @@
                 </section>
               {/each}
             {/each}
+            {#if cardLinks}
+              <ProviderLinksExpander
+                providerId={cardLinks.providerId}
+                links={cardLinks.links}
+                expanded={cardLinksExpansion.get(slotKey) ?? parts[0].provider.expanded}
+                {reducedMotion}
+                onToggle={() => toggleCardLinks(slotKey, parts[0].provider.expanded)}
+                onOpen={(linkIndex) => onOpenProviderLink(cardLinks.providerId, linkIndex)}
+              />
+            {/if}
           </section>
         </section>
       </div>

@@ -25,6 +25,7 @@ function dashboard(
   source: keyof typeof policies = 'subscription',
   pins = ['session', 'spark'],
   providerLinks: Record<string, { label: string; url: string }[]> = {},
+  accountCount = 1,
 ) {
   const definitions: MetricDefinition[] = ['session', 'spark', 'weekly', 'daily', 'sonnet'].map(
     (id) => ({
@@ -93,7 +94,11 @@ function dashboard(
     refreshedAt: '2026-11-27T00:00:00Z',
   };
   if (source !== 'subscription') {
-    snapshot.accounts = [{ id: '1', name: 'Account', snapshot: { ...snapshot } }];
+    snapshot.accounts = Array.from({ length: accountCount }, (_, index) => ({
+      id: String(index + 1),
+      name: `Account ${index + 1}`,
+      snapshot: { ...snapshot },
+    }));
   }
   const onCustomizationChange = vi.fn();
   const onOpenProviderLink = vi.fn();
@@ -222,5 +227,20 @@ it('shows and opens the Sub2API Dashboard link from dynamic provider links', asy
   });
   const linkButton = screen.getByRole('button', { name: 'Dashboard, opens in browser' });
   await fireEvent.click(linkButton);
+  expect(onOpenProviderLink).toHaveBeenCalledWith('sub2api', 0);
+});
+
+it('shows the Sub2API Dashboard link once on a multi-account card', async () => {
+  const { onOpenProviderLink } = dashboard(
+    'claude',
+    ['session', 'spark'],
+    {
+      sub2api: [{ label: 'Dashboard', url: 'https://sub2api.example.com' }],
+    },
+    2,
+  );
+  const linkButtons = screen.getAllByRole('button', { name: 'Dashboard, opens in browser' });
+  expect(linkButtons).toHaveLength(1);
+  await fireEvent.click(linkButtons[0]);
   expect(onOpenProviderLink).toHaveBeenCalledWith('sub2api', 0);
 });
