@@ -33,11 +33,14 @@ export function createWindowController(options: WindowControllerOptions) {
   let resizeInFlight = false;
   let pendingResizeHeight: number | null = null;
   let dashboardBodyHeight: number | null = null;
+  let lastWorkAreaHeight: number | null = null;
 
   function shouldDefer() {
     return (
       options.reordering() ||
-      (!initialFit && shouldDeferPanelFit(options.screen(), options.refreshing()))
+      (!initialFit &&
+        !contentMorphActive &&
+        shouldDeferPanelFit(options.screen(), options.refreshing()))
     );
   }
 
@@ -52,16 +55,30 @@ export function createWindowController(options: WindowControllerOptions) {
     if (typeof window === 'undefined' || visible === false) return;
     cancelPendingResize();
     window.clearTimeout(contentMorphTimer);
-    contentMorphActive = options.automatic() && !options.reducedMotion();
-    if (!contentMorphActive) {
+    if (!options.automatic()) {
+      contentMorphActive = false;
       scheduleFit();
+      return;
+    }
+    contentMorphActive = true;
+    if (options.reducedMotion()) {
+      window.cancelAnimationFrame(measureFrame);
+      measureFrame = window.requestAnimationFrame(() => {
+        void fit().finally(() => {
+          contentMorphActive = false;
+        });
+      });
       return;
     }
     const duration = springMotion(false).duration;
     contentMorphTimer = window.setTimeout(() => {
-      contentMorphActive = false;
-      scheduleFit();
-    }, duration + 34);
+      // Run one final direct fit after the CSS/JS transition finishes so the window
+      // always settles at the full post-morph height even if a background refresh is active.
+      void fit().finally(() => {
+        contentMorphActive = false;
+        scheduleFit();
+      });
+    }, duration + 60);
   }
 
   function scheduleFit() {
@@ -105,11 +122,17 @@ export function createWindowController(options: WindowControllerOptions) {
       (header?.offsetHeight ?? 0) +
       (dragger?.offsetHeight ?? 0) +
       chromeHeight;
-    const monitor = await currentMonitor().catch(() => null);
-    if (generation !== resizeGeneration) return;
-    const workAreaHeight = monitor
-      ? monitor.workArea.size.height / monitor.scaleFactor
-      : window.screen.availHeight;
+    let workAreaHeight: number;
+    if (contentMorphActive && lastWorkAreaHeight !== null) {
+      workAreaHeight = lastWorkAreaHeight;
+    } else {
+      const monitor = await currentMonitor().catch(() => null);
+      if (generation !== resizeGeneration) return;
+      workAreaHeight = monitor
+        ? monitor.workArea.size.height / monitor.scaleFactor
+        : window.screen.availHeight;
+      lastWorkAreaHeight = workAreaHeight;
+    }
     const contentTarget = panelTargetHeight(idealHeight, workAreaHeight);
     if (screen === 'dashboard') dashboardBodyHeight = contentTarget - chromeHeight;
 

@@ -56,6 +56,7 @@
     cliProxyApiServerName,
     cliProxyApiServerScreen,
     connectionAccountName,
+    isCliProxyApiProvider,
     parseCliProxyApiId,
     parseCliProxyApiServerScreen,
   } from './lib/cliProxyApi';
@@ -110,6 +111,20 @@
   let shareTimer: ReturnType<typeof setTimeout> | undefined;
   const providerStates = $derived(Object.values(viewState.providers));
   const anyRefreshing = $derived(providerStates.some((state) => state.refreshing));
+  const anyVisibleRefreshing = $derived.by(() => {
+    const current = settingsState?.settings;
+    if (!current) return anyRefreshing;
+    const strict = current.strictActiveConfiguration ?? true;
+    const inactive = viewState.inactiveProviderIds ?? [];
+    return current.providers.some(
+      (provider) =>
+        provider.enabled &&
+        catalog.provider(provider.id) &&
+        (provider.detected || !isCliProxyApiProvider(provider.id)) &&
+        (!strict || !inactive.includes(provider.id)) &&
+        Boolean(viewState.providers[provider.id]?.refreshing),
+    );
+  });
   const platform = desktopPlatform();
   const shortcuts = shortcutLabels(platform);
   const settingsController = new SettingsController((message) => (settingsError = message));
@@ -137,11 +152,15 @@
   let panelResizeOperation: Promise<void> | null = null;
   const windowController = createWindowController({
     screen: () => screen,
-    refreshing: () => anyRefreshing,
+    refreshing: () => anyVisibleRefreshing,
     reordering: () => reordering,
     automatic: () => panelHeightMode === 'automatic',
     reducedMotion: () => reducedMotion,
     onError: (message) => (settingsError = message),
+  });
+
+  $effect(() => {
+    if (bootstrapReady && !anyVisibleRefreshing) scheduleWindowFit();
   });
 
   $effect(() => {

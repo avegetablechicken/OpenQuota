@@ -318,4 +318,37 @@ describe('hybrid window controller', () => {
     await waitFor(() => expect(mocks.fitPanelToContent).toHaveBeenCalledWith(370));
     controller.dispose();
   });
+
+  it('restores full height on user content morph even while a background refresh is running', async () => {
+    const page = document.querySelector<HTMLElement>('.screen-page')!;
+    let renderedHeight = 600;
+    page.getBoundingClientRect = vi.fn(() => new DOMRect(0, 0, 292, renderedHeight));
+    let refreshing = false;
+    const controller = createWindowController({
+      screen: () => 'dashboard',
+      refreshing: () => refreshing,
+      reordering: () => false,
+      automatic: () => true,
+      reducedMotion: () => false,
+      onError: vi.fn(),
+    });
+
+    controller.scheduleFit();
+    await waitFor(() => expect(mocks.fitPanelToContent).toHaveBeenLastCalledWith(670));
+
+    // Switch to Accounts view: panel shrinks.
+    renderedHeight = 160;
+    controller.beginContentMorph();
+    controller.scheduleFit();
+    await waitFor(() => expect(mocks.fitPanelToContent).toHaveBeenLastCalledWith(240));
+
+    // Background refresh starts while user switches back from Accounts to All.
+    refreshing = true;
+    renderedHeight = 600;
+    controller.beginContentMorph();
+    controller.scheduleFit();
+    await waitFor(() => expect(mocks.fitPanelToContent).toHaveBeenLastCalledWith(670));
+
+    controller.dispose();
+  });
 });
