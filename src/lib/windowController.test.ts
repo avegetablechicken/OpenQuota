@@ -351,4 +351,38 @@ describe('hybrid window controller', () => {
 
     controller.dispose();
   });
+
+  it('ends a reduced-motion morph even when another fit is scheduled before its frame', async () => {
+    const page = document.querySelector<HTMLElement>('.screen-page')!;
+    let renderedHeight = 600;
+    page.getBoundingClientRect = vi.fn(() => new DOMRect(0, 0, 292, renderedHeight));
+    let refreshing = false;
+    const controller = createWindowController({
+      screen: () => 'dashboard',
+      refreshing: () => refreshing,
+      reordering: () => false,
+      automatic: () => true,
+      reducedMotion: () => true,
+      onError: vi.fn(),
+    });
+
+    controller.scheduleFit();
+    await waitFor(() => expect(mocks.fitPanelToContent).toHaveBeenLastCalledWith(670));
+
+    renderedHeight = 160;
+    controller.beginContentMorph();
+    controller.scheduleFit();
+    await waitFor(() => expect(mocks.fitPanelToContent).toHaveBeenLastCalledWith(240));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // The morph is over, so a background refresh defers fits again.
+    mocks.fitPanelToContent.mockClear();
+    refreshing = true;
+    renderedHeight = 600;
+    controller.scheduleFit();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(mocks.fitPanelToContent).not.toHaveBeenCalled();
+
+    controller.dispose();
+  });
 });

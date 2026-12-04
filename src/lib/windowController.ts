@@ -22,6 +22,9 @@ function cssPixels(value: string) {
 
 export function createWindowController(options: WindowControllerOptions) {
   let measureFrame = 0;
+  // The reduced-motion morph fit has its own frame so a plain scheduleFit cannot cancel the fit
+  // that ends the morph.
+  let morphFrame = 0;
   let resizeFrame = 0;
   let resizeGeneration = 0;
   let resizeAvailable = true;
@@ -55,6 +58,7 @@ export function createWindowController(options: WindowControllerOptions) {
     if (typeof window === 'undefined' || visible === false) return;
     cancelPendingResize();
     window.clearTimeout(contentMorphTimer);
+    window.cancelAnimationFrame(morphFrame);
     if (!options.automatic()) {
       contentMorphActive = false;
       scheduleFit();
@@ -63,7 +67,7 @@ export function createWindowController(options: WindowControllerOptions) {
     contentMorphActive = true;
     if (options.reducedMotion()) {
       window.cancelAnimationFrame(measureFrame);
-      measureFrame = window.requestAnimationFrame(() => {
+      morphFrame = window.requestAnimationFrame(() => {
         void fit().finally(() => {
           contentMorphActive = false;
         });
@@ -206,6 +210,7 @@ export function createWindowController(options: WindowControllerOptions) {
     window.clearTimeout(contentMorphTimer);
     contentMorphActive = false;
     window.cancelAnimationFrame(measureFrame);
+    window.cancelAnimationFrame(morphFrame);
     cancelPendingResize();
     if (visible) {
       initialFit = true;
