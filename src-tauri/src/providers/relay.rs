@@ -10,7 +10,7 @@ use reqwest::{blocking::RequestBuilder, header::HeaderValue, StatusCode};
 /// token in its place.
 pub const RELAYED_TOKEN: &str = "$TOKEN$";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UpstreamRequest {
     pub method: &'static str,
     pub url: String,
@@ -67,6 +67,30 @@ impl UpstreamRequest {
             builder = builder.body(body.clone());
         }
         builder
+    }
+}
+
+/// A direct request carries its own access token, so the Authorization value never reaches a log.
+impl std::fmt::Debug for UpstreamRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                if name.eq_ignore_ascii_case("authorization") {
+                    (*name, "<redacted>")
+                } else {
+                    (*name, value.as_str())
+                }
+            })
+            .collect();
+        formatter
+            .debug_struct("UpstreamRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &headers)
+            .field("body", &self.body)
+            .finish()
     }
 }
 
@@ -131,5 +155,8 @@ mod tests {
         assert_eq!(built.headers()["accept"], "application/json");
         assert_eq!(built.headers()["content-type"], "application/json");
         assert_eq!(built.body().unwrap().as_bytes(), Some(&b"{}"[..]));
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("secret"));
+        assert!(debug.contains("application/json"));
     }
 }
