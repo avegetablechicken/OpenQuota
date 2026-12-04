@@ -171,18 +171,23 @@ impl DailyUsageAccumulator {
         complete: bool,
     ) {
         let Some(source) = &self.source else { return };
-        let usage = self
-            .source_days
-            .entry(date)
-            .or_default()
-            .entry(source.clone())
-            .or_insert_with(|| UsageSource {
-                source: source.clone(),
-                tokens: 0,
-                estimated_cost_usd: None,
-                cost_estimated: false,
-                estimate_complete: true,
-            });
+        let sources = self.source_days.entry(date).or_default();
+        // Runs for every recorded event; the source's name is copied only for its first one.
+        if !sources.contains_key(source) {
+            sources.insert(
+                source.clone(),
+                UsageSource {
+                    source: source.clone(),
+                    tokens: 0,
+                    estimated_cost_usd: None,
+                    cost_estimated: false,
+                    estimate_complete: true,
+                },
+            );
+        }
+        let Some(usage) = sources.get_mut(source) else {
+            return;
+        };
         usage.tokens = usage.tokens.saturating_add(tokens);
         if let Some(cost) = cost {
             *usage.estimated_cost_usd.get_or_insert(0.0) += cost;
