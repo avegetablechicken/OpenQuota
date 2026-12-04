@@ -65,7 +65,8 @@ period and are not substituted for Session or Weekly. Sub2API instances must exp
 
 Quota requests use the versioned Antigravity CLI User-Agent and include the project when supplied
 by `loadCodeAssist`; plan discovery retains the desktop User-Agent. A local language server missing
-Gemini windows is followed by a cloud lookup with the CLI identity.
+Gemini windows is followed by a cloud lookup with the CLI identity. If that lookup fails, the
+server's windows stay on the card with the lookup's error as a warning.
 
 Validated against the installed agy 1.5.12 quota mapping and read-only Cloud Code responses on
 2026-12-01. Application launch and Windows/Linux runtime validation remain pending.

@@ -187,14 +187,8 @@ impl AntigravityProvider {
             return Ok(snapshot(plan.clone(), quotas.clone()));
         }
         // A desktop server can omit Gemini; ask with the CLI client before
-        // accepting a partial reading. A server-only login can still show
-        // its explicitly reported windows.
-        match self.refresh_from_login() {
-            Err(AntigravityError::NotSignedIn) => local
-                .map(|(plan, quotas)| snapshot(plan, quotas))
-                .ok_or(AntigravityError::NotSignedIn),
-            result => result,
-        }
+        // accepting a partial reading.
+        settle_partial_reading(local, self.refresh_from_login())
     }
 
     fn refresh_from_login(&self) -> Result<ProviderSnapshot, AntigravityError> {
@@ -431,6 +425,29 @@ fn language_server_quotas(
     Some((plan, quotas))
 }
 
+/// The login's reading wins over a partial one from the desktop server. When the login cannot be
+/// read, the server's windows are still fresh, so they stay on the card and the login's failure
+/// becomes a warning; a server-only login without one shows its windows as they are.
+fn settle_partial_reading(
+    local: Option<(Option<String>, Vec<crate::models::QuotaWindow>)>,
+    login: Result<ProviderSnapshot, AntigravityError>,
+) -> Result<ProviderSnapshot, AntigravityError> {
+    let error = match login {
+        Ok(snapshot) => return Ok(snapshot),
+        Err(error) => error,
+    };
+    let Some((plan, quotas)) = local else {
+        return Err(error);
+    };
+    let mut partial = snapshot(plan, quotas);
+    if !matches!(error, AntigravityError::NotSignedIn) {
+        partial
+            .warnings
+            .push(format!("Gemini quota pools could not be read. {error}"));
+    }
+    Ok(partial)
+}
+
 fn snapshot(plan: Option<String>, quotas: Vec<crate::models::QuotaWindow>) -> ProviderSnapshot {
     ProviderSnapshot {
         upstream_provider_id: None,
@@ -521,9 +538,48 @@ mod tests {
         access_token_candidates,
         auth::{AccessTokenCache, AntigravityToken, SharedLogin},
         client::AntigravityClient,
-        credential_failure, has_refresh_source, language_server_quotas,
-        should_refresh_access_token, AntigravityError, AntigravityProvider,
+        credential_failure, has_refresh_source, language_server_quotas, settle_partial_reading,
+        should_refresh_access_token, snapshot, AntigravityError, AntigravityProvider,
     };
+
+    #[test]
+    fn a_partial_server_reading_survives_a_login_that_cannot_be_read() {
+        let partial = || {
+            let (plan, quotas) = language_server_quotas(
+                language_server(json!({
+                    "RetrieveUserQuotaSummary": {"groups": [{"buckets": [
+                        {"bucketId": "3p-weekly", "remainingFraction": 0.5}
+                    ]}]}
+                })),
+                Utc::now(),
+            )
+            .unwrap();
+            Some((plan, quotas))
+        };
+
+        let kept = settle_partial_reading(partial(), Err(AntigravityError::AuthExpired)).unwrap();
+        assert!(!kept.quotas.is_empty());
+        assert_eq!(kept.warnings.len(), 1);
+        assert!(kept.warnings[0].contains("sign-in expired"));
+
+        // A server-only login is not a failure worth a warning.
+        let server_only =
+            settle_partial_reading(partial(), Err(AntigravityError::NotSignedIn)).unwrap();
+        assert!(server_only.warnings.is_empty());
+
+        // The login's reading wins, and without a server reading its error stands.
+        let login = snapshot(Some("Pro".into()), Vec::new());
+        assert_eq!(
+            settle_partial_reading(partial(), Ok(login.clone()))
+                .unwrap()
+                .plan,
+            login.plan
+        );
+        assert!(matches!(
+            settle_partial_reading(None, Err(AntigravityError::Unavailable)),
+            Err(AntigravityError::Unavailable)
+        ));
+    }
 
     fn language_server(responses: Value) -> impl Fn(&str) -> Option<Value> {
         move |method| responses.get(method).cloned()
