@@ -184,8 +184,15 @@ impl CopilotProvider {
                     Ok(mapped) => mapped,
                     Err(error) => return ControlFlow::Break(Err(error)),
                 };
+                let mut warnings = Vec::new();
                 if mapped.is_org_managed_seat {
-                    mapped.value_metrics = self.org_billing_metrics(token.as_str());
+                    // The seat's usage stands on its own; billing only adds to it.
+                    mapped.value_metrics =
+                        self.org_billing_metrics(token.as_str()).unwrap_or_else(|| {
+                            warnings
+                                .push("Organization billing could not be refreshed.".to_owned());
+                            Vec::new()
+                        });
                 }
                 ControlFlow::Break(Ok(ProviderSnapshot {
                     upstream_provider_id: None,
@@ -197,7 +204,7 @@ impl CopilotProvider {
                     status_metrics: Vec::new(),
                     notices: Vec::new(),
                     usage_histories: UsageHistories::default(),
-                    warnings: Vec::new(),
+                    warnings,
                     refreshed_at: Utc::now(),
                 }))
             })
@@ -210,21 +217,21 @@ impl CopilotProvider {
             })
     }
 
-    fn org_billing_metrics(&self, token: &str) -> Vec<ValueMetric> {
+    /// The organization's billing metrics, or None when they could not be reached this time; an
+    /// account without organization billing has none, which is not a failure.
+    fn org_billing_metrics(&self, token: &str) -> Option<Vec<ValueMetric>> {
         let started = Instant::now();
         let cached = self.cached_org.lock().ok().and_then(|value| value.clone());
         if let Some(org) = cached {
-            let Some(timeout) = org_request_timeout(started) else {
-                return Vec::new();
-            };
+            let timeout = org_request_timeout(started)?;
             match self.org_usage(&org, token, timeout) {
-                OrgUsageOutcome::Metrics(metrics) => return metrics,
+                OrgUsageOutcome::Metrics(metrics) => return Some(metrics),
                 OrgUsageOutcome::Transient => {
                     crate::app_warn!(
                         "provider:copilot",
                         "remembered organization billing is temporarily unavailable"
                     );
-                    return Vec::new();
+                    return None;
                 }
                 OrgUsageOutcome::NoUsage => {
                     if let Ok(mut cached) = self.cached_org.lock() {
@@ -234,9 +241,7 @@ impl CopilotProvider {
             }
         }
 
-        let Some(timeout) = org_request_timeout(started) else {
-            return Vec::new();
-        };
+        let timeout = org_request_timeout(started)?;
         let response = match self.client.fetch_orgs(token, timeout) {
             Ok(response) => response,
             Err(_) => {
@@ -244,7 +249,7 @@ impl CopilotProvider {
                     "provider:copilot",
                     "organization list is temporarily unavailable"
                 );
-                return Vec::new();
+                return None;
             }
         };
         if response.status != StatusCode::OK {
@@ -253,28 +258,30 @@ impl CopilotProvider {
                 "organization list HTTP {}; skipping billing lookup",
                 response.status.as_u16()
             );
-            return Vec::new();
+            return Some(Vec::new());
         }
 
+        let mut transient = false;
         for org in org_logins(&response.body) {
             let Some(timeout) = org_request_timeout(started) else {
                 crate::app_warn!(
                     "provider:copilot",
                     "organization billing lookup reached its time budget"
                 );
-                break;
+                return None;
             };
             match self.org_usage(&org, token, timeout) {
                 OrgUsageOutcome::Metrics(metrics) => {
                     if let Ok(mut cached) = self.cached_org.lock() {
                         *cached = Some(org);
                     }
-                    return metrics;
+                    return Some(metrics);
                 }
-                OrgUsageOutcome::NoUsage | OrgUsageOutcome::Transient => continue,
+                OrgUsageOutcome::NoUsage => {}
+                OrgUsageOutcome::Transient => transient = true,
             }
         }
-        Vec::new()
+        (!transient).then(Vec::new)
     }
 
     fn org_usage(&self, org: &str, token: &str, timeout: Duration) -> OrgUsageOutcome {
@@ -780,6 +787,7 @@ mod tests {
             assert_eq!(snapshot.plan.as_deref(), Some("Business"));
             assert!(snapshot.quotas.is_empty());
             assert!(snapshot.value_metrics.is_empty());
+            assert!(snapshot.warnings.is_empty());
         }
     }
 
@@ -799,6 +807,10 @@ mod tests {
         let requests = server.finish();
 
         assert!(snapshot.value_metrics.is_empty());
+        assert_eq!(
+            snapshot.warnings,
+            ["Organization billing could not be refreshed."]
+        );
         assert_eq!(provider.cached_org.lock().unwrap().as_deref(), Some("acme"));
         let requests = requests.lock().unwrap();
         assert!(!requests.iter().any(|path| path.starts_with("/user/orgs")));
