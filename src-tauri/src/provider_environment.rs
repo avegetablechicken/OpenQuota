@@ -49,6 +49,19 @@ const SNAPSHOT_KEYS: &[&str] = &[
     "ANTHROPIC_ORGANIZATION_ID",
 ];
 
+/// Credentials whose presence alone decides how a CLI is routed. The snapshot records only that
+/// they were set, under [`presence_key`], and never their values.
+const PRESENCE_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
+
+/// Not a valid variable name, so [`value`] can never hand a presence mark out as a value.
+fn presence_key(name: &str) -> String {
+    format!("?{name}")
+}
+
 static ENVIRONMENT: OnceLock<ProviderEnvironment> = OnceLock::new();
 
 struct ProviderEnvironment {
@@ -75,6 +88,17 @@ pub fn value(name: &str) -> Option<String> {
             .and_then(|environment| environment.launch_snapshot.as_ref())
             .and_then(|snapshot| snapshot.get(name).cloned())
     })
+}
+
+/// Whether a variable is set, in the process or, for [`PRESENCE_KEYS`], in the login shell that
+/// the previous launch captured.
+pub fn is_set(name: &str) -> bool {
+    value(name).is_some()
+        || (PRESENCE_KEYS.contains(&name)
+            && ENVIRONMENT
+                .get()
+                .and_then(|environment| environment.launch_snapshot.as_ref())
+                .is_some_and(|snapshot| snapshot.contains_key(&presence_key(name))))
 }
 
 #[cfg(unix)]
@@ -118,16 +142,26 @@ fn capture_login_shell_snapshot() -> Option<HashMap<String, String>> {
         return None;
     }
 
-    parse_environment(&output.stdout, BEGIN, END).map(|environment| {
-        SNAPSHOT_KEYS
-            .iter()
-            .filter_map(|key| {
-                environment
-                    .get(*key)
-                    .map(|value| ((*key).to_owned(), value.clone()))
-            })
-            .collect()
-    })
+    parse_environment(&output.stdout, BEGIN, END).map(|environment| snapshot_of(&environment))
+}
+
+/// The supported values of a login shell's environment, and only the presence of credentials.
+#[cfg(any(unix, test))]
+fn snapshot_of(environment: &HashMap<String, String>) -> HashMap<String, String> {
+    let values = SNAPSHOT_KEYS.iter().filter_map(|key| {
+        environment
+            .get(*key)
+            .map(|value| ((*key).to_owned(), value.clone()))
+    });
+    let presence = PRESENCE_KEYS
+        .iter()
+        .filter(|key| {
+            environment
+                .get(**key)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+        .map(|key| (presence_key(key), "1".to_owned()));
+    values.chain(presence).collect()
 }
 
 #[cfg(any(unix, test))]
@@ -183,20 +217,22 @@ mod tests {
         let mut source = HashMap::new();
         source.insert("CLAUDE_CONFIG_DIR".to_owned(), "/tmp/claude".to_owned());
         source.insert("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "secret".to_owned());
+        source.insert("ANTHROPIC_API_KEY".to_owned(), " ".to_owned());
 
-        let filtered = super::SNAPSHOT_KEYS
-            .iter()
-            .filter_map(|key| {
-                source
-                    .get(*key)
-                    .map(|value| ((*key).to_owned(), value.clone()))
-            })
-            .collect::<HashMap<_, _>>();
+        let filtered = super::snapshot_of(&source);
 
         assert_eq!(
             filtered.get("CLAUDE_CONFIG_DIR").map(String::as_str),
             Some("/tmp/claude")
         );
         assert!(!filtered.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
+        assert!(filtered.values().all(|value| value != "secret"));
+        // A set credential is recorded only as present; a blank one not at all.
+        assert_eq!(
+            filtered.get("?CLAUDE_CODE_OAUTH_TOKEN").map(String::as_str),
+            Some("1")
+        );
+        assert!(!filtered.contains_key("?ANTHROPIC_API_KEY"));
+        assert_eq!(filtered.len(), 2);
     }
 }
