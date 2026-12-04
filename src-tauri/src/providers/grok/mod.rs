@@ -226,12 +226,16 @@ impl GrokProvider {
             credits = self.client.fetch_credits(&state.token)?;
         }
         let mapped = map_credits(&credits)?;
-        let plan = self
-            .client
-            .fetch_settings(&state.token)
-            .ok()
+        // The plan only labels the credits; when settings cannot be reached the credits still
+        // show, with a warning instead of a silently missing plan.
+        let settings = self.client.fetch_settings(&state.token);
+        if settings
             .as_ref()
-            .and_then(plan_name);
+            .map_or(true, |response| response.status.is_server_error())
+        {
+            warnings.push("Grok plan could not be refreshed.".to_owned());
+        }
+        let plan = settings.ok().as_ref().and_then(plan_name);
         Ok(ProviderSnapshot {
             upstream_provider_id: None,
             accounts: None,

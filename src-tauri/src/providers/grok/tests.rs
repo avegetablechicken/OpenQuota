@@ -296,7 +296,9 @@ fn settings_is_optional_but_billing_failure_or_schema_drift_is_not() {
         valid_auth(),
         directory.path().join("missing-log.jsonl"),
     );
-    assert_eq!(provider.refresh_inner().unwrap().plan, None);
+    let snapshot = provider.refresh_inner().unwrap();
+    assert_eq!(snapshot.plan, None);
+    assert_eq!(snapshot.warnings, ["Grok plan could not be refreshed."]);
     optional.finish();
 
     for (status, body, expected_kind) in [
