@@ -448,36 +448,23 @@ fn matches_unofficial(
         return false;
     };
 
-    let active_norm = normalize_active_url(upstream, candidate.kind, active_url);
-    let candidate_norm = normalize_candidate_url(upstream, candidate.kind, &candidate.base_url);
+    let active_norm = normalize_url(upstream, candidate.kind, active_url);
+    let candidate_norm = normalize_url(upstream, candidate.kind, &candidate.base_url);
     same_address(&active_norm, &candidate_norm)
 }
 
-fn normalize_active_url(upstream: Upstream, kind: UnofficialConnectionKind, url: &str) -> String {
+/// Brings an address to the form both sides are compared in: the gateway root without the API
+/// suffix the upstream CLI appends.
+fn normalize_url(upstream: Upstream, kind: UnofficialConnectionKind, url: &str) -> String {
     let url = extract_upstream(url);
-    match upstream {
-        Upstream::Codex | Upstream::Grok => strip_suffix(url, &["/api/v1", "/v1"]),
-        Upstream::Claude => strip_suffix(url, &["/api/v1", "/v1"]),
-        Upstream::Antigravity => match kind {
-            UnofficialConnectionKind::Sub2Api => strip_suffix(url, &["/antigravity"]),
-            UnofficialConnectionKind::CliProxyApi => strip_suffix(url, &[]),
-        },
-    }
-}
-
-fn normalize_candidate_url(
-    upstream: Upstream,
-    kind: UnofficialConnectionKind,
-    url: &str,
-) -> String {
-    let url = extract_upstream(url);
-    match upstream {
-        Upstream::Codex | Upstream::Grok => strip_suffix(url, &["/api/v1", "/v1"]),
-        Upstream::Claude => strip_suffix(url, &["/api/v1", "/v1"]),
-        Upstream::Antigravity => match kind {
-            UnofficialConnectionKind::Sub2Api => strip_suffix(url, &["/antigravity"]),
-            UnofficialConnectionKind::CliProxyApi => strip_suffix(url, &[]),
-        },
+    match (upstream, kind) {
+        (Upstream::Codex | Upstream::Grok | Upstream::Claude, _) => {
+            strip_suffix(url, &["/api/v1", "/v1"])
+        }
+        (Upstream::Antigravity, UnofficialConnectionKind::Sub2Api) => {
+            strip_suffix(url, &["/antigravity"])
+        }
+        (Upstream::Antigravity, UnofficialConnectionKind::CliProxyApi) => strip_suffix(url, &[]),
     }
 }
 
