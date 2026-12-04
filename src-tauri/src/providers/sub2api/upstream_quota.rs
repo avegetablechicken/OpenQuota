@@ -55,10 +55,16 @@ pub(super) fn map_antigravity(body: &Value, now: DateTime<Utc>) -> UpstreamQuota
             quotas.push(window(id, label, used, reset, period, observed));
         }
     }
-    let warnings = if quotas.is_empty() {
-        vec!["Sub2API reports no explicit Antigravity quota windows; update Sub2API.".into()]
-    } else {
-        Vec::new()
+    // Only a server without the field needs an update; a current one may not have polled the
+    // account yet.
+    let warnings = match (quotas.is_empty(), body.get("antigravity_quota_groups")) {
+        (false, _) => Vec::new(),
+        (true, Some(Value::Array(_))) => {
+            vec!["Sub2API has not reported this account's Antigravity quota windows yet.".into()]
+        }
+        (true, _) => {
+            vec!["Sub2API reports no explicit Antigravity quota windows; update Sub2API.".into()]
+        }
     };
     let order = ["session", "weekly", "claude", "claudeWeekly"];
     quotas.sort_by_key(|quota| order.iter().position(|id| *id == quota.id));
@@ -318,6 +324,13 @@ mod tests {
         assert_eq!(mapped.plan, None);
         assert!(mapped.quotas.is_empty());
         assert_eq!(mapped.warnings.len(), 1);
+        assert!(mapped.warnings[0].contains("update Sub2API"));
+
+        // A current server that has not polled the account yet is not told to update.
+        let unpolled = map_antigravity(&json!({"antigravity_quota_groups": []}), now);
+        assert!(unpolled.quotas.is_empty());
+        assert_eq!(unpolled.warnings.len(), 1);
+        assert!(!unpolled.warnings[0].contains("update Sub2API"));
     }
 
     #[test]
