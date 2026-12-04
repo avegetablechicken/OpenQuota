@@ -273,12 +273,6 @@ fn menu_bar_menu(
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
-#[cfg_attr(not(test), allow(dead_code))]
-fn menu_bar_providers(settings: &AppSettings, registry: &ProviderRegistry) -> Vec<MenuBarProvider> {
-    menu_bar_providers_for_state(&UsageViewState::default(), settings, registry)
-}
-
 fn strict_official_provider<'a>(
     state: &UsageViewState,
     settings: &'a AppSettings,
@@ -784,7 +778,7 @@ mod tests {
 
     use super::{
         bar_groups, displayed_metrics, format_tokens, mac_menu_bar_presentation, menu_bar_items,
-        menu_bar_providers, primary_gauge, resolved_groups, text_groups, MacMenuBarIcon,
+        menu_bar_providers_for_state, primary_gauge, resolved_groups, text_groups, MacMenuBarIcon,
         MacMenuBarPresentation, MenuBarItem, TrayGauge, TrayGroup, TrayMetric,
     };
     use crate::service::UsageViewState;
@@ -1193,7 +1187,8 @@ mod tests {
             .map(|metric| metric.id)
             .collect::<Vec<_>>();
 
-        let providers = menu_bar_providers(&settings, &catalog);
+        let providers =
+            menu_bar_providers_for_state(&UsageViewState::default(), &settings, &catalog);
         assert_eq!(providers.len(), 1, "disabled providers are not offered");
         assert_eq!(providers[0].id, "codex");
         assert_eq!(providers[0].name, "Work Codex");
@@ -1221,7 +1216,8 @@ mod tests {
             .find(|metric| metric.id == "codex.session")
             .unwrap()
             .pinned = false;
-        let providers = menu_bar_providers(&settings, &catalog);
+        let providers =
+            menu_bar_providers_for_state(&UsageViewState::default(), &settings, &catalog);
         assert!(providers[0].options.iter().all(|option| option.available));
         assert!(!providers[0].options[0].pinned);
     }
