@@ -259,6 +259,17 @@
     });
   }
 
+  function toggleStrictActiveConfiguration() {
+    const current = settingsState;
+    if (!current) return;
+    const next = !(current.settings.strictActiveConfiguration ?? true);
+    if (screen === 'dashboard') beginContentMorph();
+    saveSettings({
+      ...current.settings,
+      strictActiveConfiguration: next,
+    });
+  }
+
   function cloneSettings(value: AppSettings): AppSettings {
     return JSON.parse(JSON.stringify(value)) as AppSettings;
   }
@@ -877,6 +888,18 @@
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'r') {
         event.preventDefault();
         void refresh();
+      } else if (
+        !event.repeat &&
+        event.altKey &&
+        event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        (event.code === 'Slash' || event.key === '/') &&
+        !editsText(event.target) &&
+        document.querySelector('[role="dialog"], [role="alertdialog"]') === null
+      ) {
+        event.preventDefault();
+        toggleStrictActiveConfiguration();
       } else if (
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === 'z' &&

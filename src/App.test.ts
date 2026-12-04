@@ -2649,4 +2649,41 @@ describe('OpenQuota dashboard', () => {
       expect(session).toMatchObject({ enabled: false, pinned: true });
     });
   });
+
+  it('toggles strictActiveConfiguration with Alt+Cmd+/ (including macOS Option+Slash key)', async () => {
+    render(App);
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Codex' })).toBeInTheDocument());
+
+    await fireEvent.keyDown(document, {
+      key: '÷',
+      code: 'Slash',
+      altKey: true,
+      metaKey: true,
+    });
+
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ strictActiveConfiguration: false }),
+        }),
+      ),
+    );
+
+    await fireEvent.keyDown(document, {
+      key: '/',
+      code: 'Slash',
+      altKey: true,
+      metaKey: true,
+    });
+
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        'save_app_settings',
+        expect.objectContaining({
+          settings: expect.objectContaining({ strictActiveConfiguration: true }),
+        }),
+      ),
+    );
+  });
 });

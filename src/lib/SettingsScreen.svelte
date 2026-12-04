@@ -153,6 +153,7 @@
         ></span
       ><input
         type="checkbox"
+        aria-keyshortcuts="Alt+Meta+/"
         checked={settings.strictActiveConfiguration ?? true}
         onchange={(event) => patch({ strictActiveConfiguration: event.currentTarget.checked })}
       /></label
