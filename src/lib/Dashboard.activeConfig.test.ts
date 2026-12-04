@@ -4,7 +4,7 @@ import { providerCatalog, settingsState } from '../test/appFixtures';
 import Dashboard from './Dashboard.svelte';
 import { ProviderCatalogIndex } from './metrics';
 import SettingsScreen from './SettingsScreen.svelte';
-import type { AppSettings, ProviderSnapshot } from './types';
+import type { AppSettings, ProviderLayout, ProviderSnapshot } from './types';
 
 afterEach(() => cleanup());
 
@@ -38,6 +38,7 @@ function renderDashboard(
   strictActiveConfiguration: boolean | undefined,
   inactiveProviderIds: string[],
   activeProviderUpstreams: Record<string, string> = {},
+  disabledProviderIds: string[] = [],
 ) {
   const catalog = new ProviderCatalogIndex({
     ...providerCatalog,
@@ -70,29 +71,35 @@ function renderDashboard(
     ...structuredClone(settingsState.settings),
     showTotalSpend: false,
     strictActiveConfiguration,
-    providers: [
-      {
-        id: 'codex',
-        enabled: true,
-        detected: true,
-        expanded: false,
-        metrics: [{ id: 'codex.session', enabled: true, section: 'alwaysVisible', pinned: true }],
-      },
-      {
-        id: 'claude',
-        enabled: true,
-        detected: true,
-        expanded: false,
-        metrics: [{ id: 'claude.session', enabled: true, section: 'alwaysVisible', pinned: true }],
-      },
-      {
-        id: 'sub2api',
-        enabled: true,
-        detected: true,
-        expanded: false,
-        metrics: [{ id: 'sub2api.session', enabled: true, section: 'alwaysVisible', pinned: true }],
-      },
-    ],
+    providers: (
+      [
+        {
+          id: 'codex',
+          enabled: true,
+          detected: true,
+          expanded: false,
+          metrics: [{ id: 'codex.session', enabled: true, section: 'alwaysVisible', pinned: true }],
+        },
+        {
+          id: 'claude',
+          enabled: true,
+          detected: true,
+          expanded: false,
+          metrics: [
+            { id: 'claude.session', enabled: true, section: 'alwaysVisible', pinned: true },
+          ],
+        },
+        {
+          id: 'sub2api',
+          enabled: true,
+          detected: true,
+          expanded: false,
+          metrics: [
+            { id: 'sub2api.session', enabled: true, section: 'alwaysVisible', pinned: true },
+          ],
+        },
+      ] satisfies ProviderLayout[]
+    ).map((provider) => ({ ...provider, enabled: !disabledProviderIds.includes(provider.id) })),
   };
 
   render(Dashboard, {
@@ -162,6 +169,13 @@ it('hides inactive providers and places active unofficial cards in their officia
   expect(screen.queryByRole('heading', { name: 'Codex' })).not.toBeInTheDocument();
   const headings = screen.getAllByRole('heading', { level: 1 }).map((el) => el.textContent);
   expect(headings).toEqual(['Sub2API', 'Claude']);
+});
+
+it('keeps an active unofficial card in its own place when its official provider is disabled', () => {
+  renderDashboard(true, ['codex'], { sub2api: 'codex' }, ['codex']);
+
+  const headings = screen.getAllByRole('heading', { level: 1 }).map((el) => el.textContent);
+  expect(headings).toEqual(['Claude', 'Sub2API']);
 });
 
 it('shows all enabled providers in raw layout order when strict active configuration is disabled', () => {

@@ -2351,3 +2351,37 @@ fn malformed_local_cache_does_not_hide_a_valid_online_snapshot() {
         Some(&old)
     );
 }
+
+#[test]
+fn strict_order_places_an_active_relay_only_at_an_enabled_official_card() {
+    let layout = |id: &str, enabled: bool| crate::models::ProviderLayout {
+        id: id.into(),
+        enabled,
+        detected: true,
+        expanded: false,
+        metrics: Vec::new(),
+    };
+    let state = UsageViewState {
+        active_provider_upstreams: [("sub2api".into(), "codex".into())].into_iter().collect(),
+        ..UsageViewState::default()
+    };
+    let order = |codex_enabled: bool| {
+        let settings = crate::models::AppSettings {
+            providers: vec![
+                layout("codex", codex_enabled),
+                layout("claude", true),
+                layout("sub2api", true),
+            ],
+            ..crate::models::AppSettings::default()
+        };
+        state
+            .ordered_visible_providers(&settings)
+            .into_iter()
+            .map(|provider| provider.id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(order(true), ["codex", "sub2api", "claude"]);
+    // A disabled official card gives up its place; the relay keeps its own.
+    assert_eq!(order(false), ["claude", "sub2api"]);
+}

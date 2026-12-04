@@ -290,8 +290,14 @@
   let usageViewMode = $state<UsageViewMode>('all');
   let demandMorphTimer: ReturnType<typeof setTimeout> | undefined;
   const strictActiveConfiguration = $derived(settings.strictActiveConfiguration ?? true);
+  // An active relay card takes its official card's place, unless the official card is disabled:
+  // then the relay keeps its own place and moves as itself.
   function strictOrderAnchorId(providerId: string): string {
-    return viewState.activeProviderUpstreams?.[providerId] ?? providerId;
+    const official = viewState.activeProviderUpstreams?.[providerId];
+    const enabled = settings.providers.some(
+      (provider) => provider.id === official && provider.enabled,
+    );
+    return official && enabled ? official : providerId;
   }
   const enabledProviders = $derived.by(() => {
     const indexed = settings.providers
@@ -541,7 +547,9 @@
           ...new Set(
             slot.parts
               .map((part) => strictOrderAnchorId(part.provider.id))
-              .filter((id) => settings.providers.some((provider) => provider.id === id)),
+              .filter((id) =>
+                settings.providers.some((provider) => provider.id === id && provider.enabled),
+              ),
           ),
         ];
         if (anchors.length > 0) return anchors;

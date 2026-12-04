@@ -53,7 +53,8 @@ impl UsageViewState {
     }
 
     /// Enabled providers in display order. When strict active-configuration mode is enabled,
-    /// active unofficial providers take the position of the official provider they replace.
+    /// active unofficial providers take the position of the enabled official provider they
+    /// replace.
     pub fn ordered_visible_providers<'a>(
         &self,
         settings: &'a crate::models::AppSettings,
@@ -67,10 +68,12 @@ impl UsageViewState {
             })
             .collect();
         if settings.strict_active_configuration && !self.active_provider_upstreams.is_empty() {
+            // A disabled official card gives up its place: the relay keeps its own.
             let official_positions: HashMap<&str, usize> = settings
                 .providers
                 .iter()
                 .enumerate()
+                .filter(|(_, provider)| provider.enabled)
                 .map(|(index, provider)| (provider.id.as_str(), index))
                 .collect();
             indexed.sort_by_key(|(original_index, provider)| {
