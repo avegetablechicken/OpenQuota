@@ -18,11 +18,11 @@ use super::{
     card_usage::DailyUsageAccumulator,
     card_usage::{self, UsageObservation},
     log_usage::{parse_log_timestamp, LocalLogs, LogCacheError, LogFormat},
-    model_scope::{card_for_model, normalize_provider_model},
+    model_scope::{normalize_provider_model, provider_card, subscription_card},
     session_model::{SessionModelCli, SessionModelTracker},
 };
 
-const LOG_CACHE_SCHEMA_VERSION: u8 = 12;
+const LOG_CACHE_SCHEMA_VERSION: u8 = 13;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 enum PiUsageSource {
@@ -255,22 +255,8 @@ fn parse_line_with_tracker(
 }
 
 fn mapped_card(provider: &str, model: &str) -> Option<&'static str> {
-    let normalized_model = normalize_provider_model(provider, model);
-    if let Some(card) = card_for_model(&normalized_model) {
-        return Some(card);
-    }
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "anthropic" | "claude-agent-sdk" => Some("claude"),
-        "openai" | "openai-codex" => Some("codex"),
-        "xai" | "x-ai" | "xai-oauth" | "grok" => Some("grok"),
-        "kimi" | "kimi-code" | "kimi-coding" | "moonshot" | "moonshot-cn" | "moonshotai" => {
-            Some("kimi")
-        }
-        "minimax" => Some("minimax"),
-        "zai" | "z-ai" | "z_ai" | "zhipu" | "zhipuai" | "bigmodel" => Some("zai"),
-        "google-antigravity" | "antigravity" | "antigravity-cli" => Some("antigravity"),
-        _ => None,
-    }
+    let provider_card = provider_card(provider);
+    subscription_card(provider_card, &normalize_provider_model(provider, model)).or(provider_card)
 }
 
 /// pi entry ids are short and unique only within one session file, so a copied or forked entry is

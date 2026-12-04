@@ -4,28 +4,14 @@ use serde_json::{Map, Value};
 use crate::{
     pricing::{HistoricalRates, ModelPricing, ServiceTier, TokenBreakdown},
     providers::local_usage::model_scope::{
-        card_for_model, is_local_runtime_provider, model_belongs_to_card, normalize_provider_model,
+        card_for_model, is_local_runtime_provider, normalize_provider_model, provider_card,
+        subscription_card,
     },
 };
 
 pub(crate) const GO_PROVIDER_ID: &str = "opencode-go";
 pub(super) const EPOCH_MILLISECONDS_THRESHOLD: i64 = 100_000_000_000;
 const MAX_TOKEN_VALUE: f64 = 1_000_000_000_000_000.0;
-
-fn provider_hint(provider_id: &str) -> Option<&'static str> {
-    match provider_id {
-        "anthropic" | "claude" => Some("claude"),
-        "openai" | "openai-codex" | "codex" => Some("codex"),
-        "xai" | "x-ai" | "xai-oauth" | "grok" => Some("grok"),
-        "zai" | "z-ai" | "z_ai" | "zhipu" | "zhipuai" | "bigmodel" => Some("zai"),
-        "kimi" | "kimi-code" | "kimi-coding" | "moonshot" | "moonshot-cn" | "moonshotai" => {
-            Some("kimi")
-        }
-        "minimax" => Some("minimax"),
-        "google-antigravity" | "antigravity" | "antigravity-cli" => Some("antigravity"),
-        _ => None,
-    }
-}
 
 pub(super) fn usage_card(provider_id: &str, model: &str) -> Option<&'static str> {
     let provider = provider_id.trim().to_ascii_lowercase();
@@ -36,18 +22,12 @@ pub(super) fn usage_card(provider_id: &str, model: &str) -> Option<&'static str>
         return None;
     }
     let normalized_model = normalize_provider_model(&provider, model);
-    if let Some(card) = card_for_model(&normalized_model) {
-        return Some(card);
-    }
-    let hint = provider_hint(&provider)?;
-    if normalized_model.is_empty()
-        || normalized_model == "Unattributed"
-        || model_belongs_to_card(hint, &normalized_model)
-    {
-        Some(hint)
-    } else {
-        None
-    }
+    // OpenCode records usage without a model as Unattributed.
+    let model = match normalized_model.as_str() {
+        "Unattributed" => "",
+        model => model,
+    };
+    subscription_card(provider_card(&provider), model)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +344,13 @@ fn estimate_cost(
         )
     };
     let mut historical = history(provider);
+    if historical == HistoricalRates::Untracked {
+        if let Some(model_card) = card_for_model(model) {
+            if model_card != provider {
+                historical = history(model_card);
+            }
+        }
+    }
     if historical == HistoricalRates::Untracked
         && mapped_provider.is_none()
         && provider != "opencode"

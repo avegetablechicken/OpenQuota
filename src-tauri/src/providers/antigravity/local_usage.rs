@@ -614,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn whitelisted_antigravity_checkpoint_routed_to_claude_emits_no_warning() {
+    fn whitelisted_antigravity_claude_checkpoint_stays_on_antigravity_without_warning() {
         let directory = tempdir().unwrap();
         let storage = Storage::open(&directory.path().join("openquota.db")).unwrap();
         let root = directory.path().join(".gemini").join("antigravity-cli");
@@ -634,8 +634,21 @@ mod tests {
         );
         write_transcript(&root, "conv-claude-compact", "transcript.jsonl", &body);
 
+        let scanned = scan_roots(
+            &storage,
+            std::slice::from_ref(&root),
+            now,
+            &test_bundled_pricing(),
+            &[],
+        )
+        .unwrap();
+        assert!(scanned.warnings.is_empty());
+        let ag_today = scanned.history.today.unwrap();
+        assert_eq!(ag_today.tokens, 217_000);
+        assert!(ag_today.unknown_models.is_empty());
+
         let mut claude_accumulator = DailyUsageAccumulator::default();
-        assert!(scan_routed_roots_into(
+        assert!(!scan_routed_roots_into(
             &storage,
             std::slice::from_ref(&root),
             now,
@@ -645,9 +658,7 @@ mod tests {
         )
         .unwrap());
         assert!(claude_accumulator.warnings().is_empty());
-        let claude_today = claude_accumulator.build(now, "test").today.unwrap();
-        assert_eq!(claude_today.tokens, 217_000);
-        assert!(claude_today.unknown_models.is_empty());
+        assert!(claude_accumulator.build(now, "test").today.is_none());
     }
 
     #[test]
@@ -679,16 +690,16 @@ mod tests {
             .history;
 
         let today = history.today.expect("today usage should exist");
-        assert_eq!(today.tokens, 310_000);
+        assert_eq!(today.tokens, 420_000);
         assert!(today.estimate_complete);
         assert!(today.unknown_models.is_empty());
-        // gemini-4-neon: 0.1M * $3 + 0.2M * $0.15 + 0.01M * $15 = $0.30 + $0.03 + $0.15 = $0.48
-        // claude-sonnet-4-6 is routed to Claude and excluded from Antigravity.
+        // gemini-4-neon: 0.1M * $3 + 0.2M * $0.15 + 0.01M * $15 = $0.48
+        // claude-sonnet-4-6: 0.1M * $3 + 0.01M * $15 = $0.45 (stays on Antigravity)
         let cost = today.estimated_cost_usd.expect("today cost should exist");
-        assert!((cost - 0.48).abs() < 0.000_001, "unexpected cost: {cost}");
+        assert!((cost - 0.93).abs() < 0.000_001, "unexpected cost: {cost}");
         let breakdown = today.model_breakdown.expect("breakdown should exist");
         assert_eq!(breakdown.source_note, USAGE_SOURCE_NOTE);
-        assert_eq!(breakdown.models.len(), 1);
+        assert_eq!(breakdown.models.len(), 2);
         let neon = breakdown
             .models
             .iter()
@@ -701,6 +712,12 @@ mod tests {
             .expect("gemini-4-neon variants should exist");
         assert_eq!(variants.len(), 1);
         assert_eq!(variants[0].model, "gemini-4-neon-high");
+        let claude = breakdown
+            .models
+            .iter()
+            .find(|entry| entry.model == "claude-sonnet-4-6")
+            .expect("claude-sonnet-4-6 family should exist");
+        assert_eq!(claude.total_tokens, 110_000);
 
         let yesterday = history.yesterday.expect("yesterday usage should exist");
         assert_eq!(yesterday.tokens, 55_000);
@@ -709,12 +726,12 @@ mod tests {
         assert_eq!(yesterday.unknown_models, ["gemini-mystery-preview"]);
 
         let last30 = history.last_30_days.expect("30d usage should exist");
-        assert_eq!(last30.tokens, 365_000);
+        assert_eq!(last30.tokens, 475_000);
         assert!(!last30.estimate_complete);
         assert_eq!(last30.unknown_models, ["gemini-mystery-preview"]);
 
         let mut claude_accumulator = DailyUsageAccumulator::default();
-        assert!(scan_routed_roots_into(
+        assert!(!scan_routed_roots_into(
             &storage,
             std::slice::from_ref(&root),
             now,
@@ -724,18 +741,7 @@ mod tests {
         )
         .unwrap());
         let claude_history = claude_accumulator.build(now, "From Antigravity");
-        let claude_today = claude_history
-            .today
-            .expect("routed Claude usage should exist");
-        assert_eq!(claude_today.tokens, 110_000);
-        // claude-sonnet-4-6: 0.1M * $3 + 0.01M * $15 = $0.45
-        let claude_cost = claude_today
-            .estimated_cost_usd
-            .expect("routed Claude cost should exist");
-        assert!(
-            (claude_cost - 0.45).abs() < 0.000_001,
-            "unexpected routed Claude cost: {claude_cost}"
-        );
+        assert!(claude_history.today.is_none());
         assert!(claude_history.yesterday.is_none());
     }
 
@@ -1012,8 +1018,8 @@ mod tests {
     ]
   },
   "last30Days": {
-    "tokens": 28070,
-    "estimatedCostUsd": 0.05002500000000001,
+    "tokens": 31480,
+    "estimatedCostUsd": 0.06847500000000001,
     "costEstimated": true,
     "estimateComplete": false,
     "modelBreakdown": {
@@ -1039,6 +1045,16 @@ mod tests {
               "costUsd": 0.0032
             }
           ]
+        },
+        {
+          "model": "claude-opus-4-6",
+          "totalTokens": 1650,
+          "costUsd": 0.01125
+        },
+        {
+          "model": "claude-sonnet-4-5",
+          "totalTokens": 1760,
+          "costUsd": 0.0072
         },
         {
           "model": "gemini-3.1-pro-preview",
@@ -1113,9 +1129,15 @@ mod tests {
       "estimateComplete": false
     },
     {
+      "date": "today-3",
+      "tokens": 3300,
+      "estimatedCostUsd": 0.018,
+      "estimateComplete": true
+    },
+    {
       "date": "today-29",
-      "tokens": 110,
-      "estimatedCostUsd": 0.00032,
+      "tokens": 220,
+      "estimatedCostUsd": 0.0007700000000000001,
       "estimateComplete": true
     }
   ],
@@ -1158,46 +1180,12 @@ mod tests {
 }
 "#;
         const ROUTED: &str = r#"
-== claude contributed=true
+== claude contributed=false
 {
   "today": null,
   "yesterday": null,
-  "last30Days": {
-    "tokens": 3410,
-    "estimatedCostUsd": 0.018449999999999998,
-    "costEstimated": true,
-    "estimateComplete": true,
-    "modelBreakdown": {
-      "models": [
-        {
-          "model": "claude-opus-4-6",
-          "totalTokens": 1650,
-          "costUsd": 0.01125
-        },
-        {
-          "model": "claude-sonnet-4-5",
-          "totalTokens": 1760,
-          "costUsd": 0.0072
-        }
-      ],
-      "sourceNote": "test"
-    },
-    "unknownModels": []
-  },
-  "daily": [
-    {
-      "date": "today-3",
-      "tokens": 3300,
-      "estimatedCostUsd": 0.018,
-      "estimateComplete": true
-    },
-    {
-      "date": "today-29",
-      "tokens": 110,
-      "estimatedCostUsd": 0.00045,
-      "estimateComplete": true
-    }
-  ],
+  "last30Days": null,
+  "daily": [],
   "unknownModels": []
 }
 == codex contributed=true

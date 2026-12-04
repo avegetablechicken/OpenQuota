@@ -418,6 +418,7 @@ fn aggregate_into(
 ) -> bool {
     card_usage::record(
         events.iter().map(|event| UsageObservation {
+            provider_hint: Some("gemini-cli"),
             session_model_cli: event.model_inherited.then_some(SessionModelCli::GeminiCli),
             ..UsageObservation::new(
                 event.timestamp,

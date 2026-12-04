@@ -142,31 +142,66 @@ pub(in crate::providers) enum LocalModelDisposition {
 }
 
 /// Classifies a model seen in `home_card`'s native CLI logs.
+///
+/// Subscription ownership takes precedence over model-family routing: if `home_card`'s
+/// subscription legitimately serves `model` (for example, Claude models under Antigravity),
+/// the observation stays on `home_card` instead of being routed to another card.
 pub(in crate::providers) fn native_log_disposition(
     home_card: &str,
     model: &str,
 ) -> LocalModelDisposition {
-    if let Some(owner) = card_for_model(model) {
-        return if owner == home_card {
-            LocalModelDisposition::Home
-        } else {
-            LocalModelDisposition::RoutedTo(owner)
-        };
+    // Runs for every logged event, so the model's owner is worked out once.
+    let owner = card_for_model(model);
+    if belongs_to_card(home_card, model, owner) {
+        return LocalModelDisposition::Home;
     }
-    if model_belongs_to_card(home_card, model) {
-        LocalModelDisposition::Home
-    } else {
-        LocalModelDisposition::Other
+    owner.map_or(
+        LocalModelDisposition::Other,
+        LocalModelDisposition::RoutedTo,
+    )
+}
+
+/// The dedicated card a client's provider name stands for, as pi and OpenCode record it.
+pub(in crate::providers) fn provider_card(provider: &str) -> Option<&'static str> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "anthropic" | "claude" | "claude-agent-sdk" => Some("claude"),
+        "openai" | "openai-codex" | "codex" => Some("codex"),
+        "xai" | "x-ai" | "xai-oauth" | "grok" => Some("grok"),
+        "kimi" | "kimi-code" | "kimi-coding" | "moonshot" | "moonshot-cn" | "moonshotai" => {
+            Some("kimi")
+        }
+        "minimax" => Some("minimax"),
+        "zai" | "z-ai" | "z_ai" | "zhipu" | "zhipuai" | "bigmodel" => Some("zai"),
+        "google-antigravity" | "antigravity" | "antigravity-cli" => Some("antigravity"),
+        _ => None,
     }
 }
 
-pub(in crate::providers) fn model_belongs_to_card(card_id: &str, model: &str) -> bool {
-    match card_id {
-        "claude" | "codex" | "grok" | "kimi" | "minimax" | "zai" => {
-            card_for_model(model) == Some(card_id)
+/// Subscription first: the provider's card keeps every model its subscription serves (Claude
+/// under Antigravity) and usage without a model; any other model goes to the card that owns its
+/// family, if one does.
+pub(in crate::providers) fn subscription_card(
+    provider_card: Option<&'static str>,
+    normalized_model: &str,
+) -> Option<&'static str> {
+    if let Some(card) = provider_card {
+        if normalized_model.is_empty() || model_belongs_to_card(card, normalized_model) {
+            return Some(card);
         }
+    }
+    card_for_model(normalized_model)
+}
+
+pub(in crate::providers) fn model_belongs_to_card(card_id: &str, model: &str) -> bool {
+    belongs_to_card(card_id, model, card_for_model(model))
+}
+
+/// Whether `card_id` serves `model`, given the card that owns the model's family.
+fn belongs_to_card(card_id: &str, model: &str, owner: Option<&str>) -> bool {
+    match card_id {
+        "claude" | "codex" | "grok" | "kimi" | "minimax" | "zai" => owner == Some(card_id),
         "antigravity" => {
-            card_for_model(model) == Some("antigravity")
+            matches!(owner, Some("antigravity" | "claude"))
                 || model_slug(&normalized(model)).is_some_and(is_gpt_oss_slug)
         }
         _ => true,
@@ -290,7 +325,7 @@ mod tests {
         );
         assert_eq!(
             native_log_disposition("antigravity", "claude-sonnet-4-6"),
-            LocalModelDisposition::RoutedTo("claude")
+            LocalModelDisposition::Home
         );
         assert_eq!(
             native_log_disposition("antigravity", "deepseek-v4"),
@@ -316,7 +351,7 @@ mod tests {
         assert!(!model_belongs_to_card("codex", "gpt-oss-20b"));
         assert!(model_belongs_to_card("antigravity", "gemini-3-pro"));
         assert!(model_belongs_to_card("antigravity", "gpt-oss-120b"));
-        assert!(!model_belongs_to_card("antigravity", "claude-sonnet-4-6"));
+        assert!(model_belongs_to_card("antigravity", "claude-sonnet-4-6"));
         assert!(!model_belongs_to_card("antigravity", "deepseek-v4"));
         assert!(model_belongs_to_card("claude", "claude-sonnet-4-6"));
         assert!(model_belongs_to_card("claude", "claude-future-unpriced"));

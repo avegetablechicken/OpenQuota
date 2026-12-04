@@ -182,6 +182,51 @@ fn model_first_routing_handles_custom_relays_cross_provider_calls_and_others() {
 }
 
 #[test]
+fn antigravity_provider_keeps_claude_models_on_antigravity_card() {
+    let directory = tempdir().unwrap();
+    let database = directory.path().join("zcode.db");
+    let config = directory.path().join("config.json");
+    let connection = create_database(&database);
+    let now = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
+    insert(
+        &connection,
+        "google-antigravity",
+        "claude-sonnet-4-6",
+        now.timestamp_millis(),
+        [100_000, 10_000, 0, 110_000],
+    );
+    insert(
+        &connection,
+        "anthropic",
+        "claude-sonnet-4-6",
+        now.timestamp_millis(),
+        [200_000, 20_000, 0, 220_000],
+    );
+    drop(connection);
+
+    let scanner = ZCodeUsageScanner::for_paths(database, config);
+    let pricing = test_bundled_pricing();
+    let antigravity = scanner
+        .scan(now, &pricing, ZCodeProvider::Antigravity)
+        .unwrap();
+    let claude = scanner.scan(now, &pricing, ZCodeProvider::Claude).unwrap();
+
+    assert_eq!(antigravity.today.as_ref().unwrap().tokens, 110_000);
+    assert!(
+        (antigravity
+            .today
+            .as_ref()
+            .unwrap()
+            .estimated_cost_usd
+            .unwrap()
+            - 0.45)
+            .abs()
+            < 1e-6
+    );
+    assert_eq!(claude.today.as_ref().unwrap().tokens, 220_000);
+}
+
+#[test]
 fn missing_database_is_an_empty_history_but_changed_schema_is_an_error() {
     let directory = tempdir().unwrap();
     let now = Utc.with_ymd_and_hms(2026, 8, 27, 12, 0, 0).unwrap();

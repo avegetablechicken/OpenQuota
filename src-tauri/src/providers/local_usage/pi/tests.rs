@@ -121,7 +121,7 @@ fn parser_maps_cards_splits_cache_and_accepts_numeric_strings() {
     assert_eq!(mapped_card("custom", "claude-sonnet-5"), Some("claude"));
     assert_eq!(
         mapped_card("google-antigravity", "claude-sonnet-5"),
-        Some("claude")
+        Some("antigravity")
     );
     assert_eq!(
         mapped_card("google-antigravity", "gemini-3-pro"),
@@ -133,7 +133,7 @@ fn parser_maps_cards_splits_cache_and_accepts_numeric_strings() {
     );
     assert_eq!(
         mapped_card("antigravity-cli", "claude-sonnet-5"),
-        Some("claude")
+        Some("antigravity")
     );
     assert_eq!(mapped_card("deepseek", "deepseek-v4"), None);
     assert_eq!(mapped_card("cursor", "cursor-small"), None);
@@ -458,6 +458,7 @@ fn pi_and_oh_my_pi_route_all_model_families_including_custom_relays() {
                 "claude-sonnet-5",
                 "0.7",
             ),
+            line("omp-relay-claude", "custom-relay", "claude-sonnet-5", "0.8"),
         ]
         .join("\n"),
     )
@@ -468,13 +469,13 @@ fn pi_and_oh_my_pi_route_all_model_families_including_custom_relays() {
         (PiUsageSource::OhMyPi, oh_my_pi_sessions),
     ];
 
-    for (card, expect_pi, expect_omp, expected_cost) in [
-        ("zai", true, false, 0.2),
-        ("kimi", true, false, 0.3),
-        ("grok", true, false, 0.4),
-        ("minimax", false, true, 0.5),
-        ("antigravity", false, true, 0.6),
-        ("claude", false, true, 0.7),
+    for (card, expect_pi, expect_omp, expected_tokens, expected_cost) in [
+        ("zai", true, false, 202, 0.2),
+        ("kimi", true, false, 202, 0.3),
+        ("grok", true, false, 202, 0.4),
+        ("minimax", false, true, 202, 0.5),
+        ("antigravity", false, true, 404, 1.3),
+        ("claude", false, true, 202, 0.8),
     ] {
         let mut accumulator = DailyUsageAccumulator::default();
         let sources =
@@ -489,7 +490,7 @@ fn pi_and_oh_my_pi_route_all_model_families_including_custom_relays() {
             "{card}"
         );
         let today = accumulator.build(now(), "test").today.unwrap();
-        assert_eq!(today.tokens, 202, "{card}");
+        assert_eq!(today.tokens, expected_tokens, "{card}");
         assert!(
             (today.estimated_cost_usd.unwrap() - expected_cost).abs() < 1e-9,
             "{card}"
@@ -870,26 +871,10 @@ mod characterization {
     },
     "unknownModels": []
   },
-  "yesterday": {
-    "tokens": 1100,
-    "estimatedCostUsd": 0.0045,
-    "costEstimated": true,
-    "estimateComplete": true,
-    "modelBreakdown": {
-      "models": [
-        {
-          "model": "claude-sonnet-4-5",
-          "totalTokens": 1100,
-          "costUsd": 0.0045
-        }
-      ],
-      "sourceNote": "test"
-    },
-    "unknownModels": []
-  },
+  "yesterday": null,
   "last30Days": {
-    "tokens": 24620,
-    "estimatedCostUsd": 0.60475,
+    "tokens": 23520,
+    "estimatedCostUsd": 0.60025,
     "costEstimated": true,
     "estimateComplete": false,
     "modelBreakdown": {
@@ -901,8 +886,8 @@ mod characterization {
         },
         {
           "model": "claude-sonnet-4-5",
-          "totalTokens": 21210,
-          "costUsd": 0.25475000000000003
+          "totalTokens": 20110,
+          "costUsd": 0.25025000000000003
         },
         {
           "model": "Other",
@@ -933,12 +918,6 @@ mod characterization {
       "date": "today-0",
       "tokens": 22200,
       "estimatedCostUsd": 0.3498,
-      "estimateComplete": true
-    },
-    {
-      "date": "today-1",
-      "tokens": 1100,
-      "estimatedCostUsd": 0.0045,
       "estimateComplete": true
     },
     {
@@ -1126,12 +1105,17 @@ mod characterization {
 {
   "today": null,
   "yesterday": {
-    "tokens": 1100,
-    "estimatedCostUsd": 0.0032,
+    "tokens": 2200,
+    "estimatedCostUsd": 0.0077,
     "costEstimated": true,
     "estimateComplete": true,
     "modelBreakdown": {
       "models": [
+        {
+          "model": "claude-sonnet-4-5",
+          "totalTokens": 1100,
+          "costUsd": 0.0045
+        },
         {
           "model": "gemini-3-pro-preview",
           "totalTokens": 1100,
@@ -1150,12 +1134,17 @@ mod characterization {
     "unknownModels": []
   },
   "last30Days": {
-    "tokens": 1650,
-    "estimatedCostUsd": 0.003305,
+    "tokens": 2750,
+    "estimatedCostUsd": 0.007805,
     "costEstimated": true,
     "estimateComplete": true,
     "modelBreakdown": {
       "models": [
+        {
+          "model": "claude-sonnet-4-5",
+          "totalTokens": 1100,
+          "costUsd": 0.0045
+        },
         {
           "model": "gemini-3-pro-preview",
           "totalTokens": 1100,
@@ -1188,8 +1177,8 @@ mod characterization {
   "daily": [
     {
       "date": "today-1",
-      "tokens": 1100,
-      "estimatedCostUsd": 0.0032,
+      "tokens": 2200,
+      "estimatedCostUsd": 0.0077,
       "estimateComplete": true
     },
     {

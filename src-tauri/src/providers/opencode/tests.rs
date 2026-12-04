@@ -500,6 +500,13 @@ fn model_names_route_opencode_sessions_across_all_model_family_cards_and_others(
             8.0,
             800,
         ),
+        (
+            "antigravity-claude",
+            "google-antigravity",
+            "claude-sonnet-4-6",
+            1.5,
+            150,
+        ),
         ("other-deepseek", "openai", "deepseek-v4-flash", 9.0, 900),
         ("other-qwen", "ollama", "ollama/qwen3", 0.0, 1_000),
     ] {
@@ -530,7 +537,7 @@ fn model_names_route_opencode_sessions_across_all_model_family_cards_and_others(
         ("kimi", 500, 5.0),
         ("minimax", 600, 6.0),
         ("zai", 700, 7.0),
-        ("antigravity", 800, 8.0),
+        ("antigravity", 950, 9.5),
     ] {
         let today = scan_card(&path, card).today.unwrap();
         assert_eq!(today.tokens, expected_tokens, "{card}");

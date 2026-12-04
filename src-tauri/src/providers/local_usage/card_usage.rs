@@ -156,7 +156,14 @@ pub(in crate::providers) fn record<'a>(
                 }
                 None => {}
             }
-        } else if record_routed(observation, date, target_card, pricing, accumulator) {
+        } else if record_routed(
+            observation,
+            date,
+            home_card,
+            target_card,
+            pricing,
+            accumulator,
+        ) {
             record_unverified_session_model(&observation, accumulator);
             landed.own_series = true;
         }
@@ -274,6 +281,30 @@ fn add_settled(
     Some(Bucket::OwnSeries)
 }
 
+fn observation_disposition(
+    home_card: &str,
+    model: &str,
+    observation: &UsageObservation<'_>,
+) -> LocalModelDisposition {
+    if observation.home_is_fallback {
+        return match card_for_model(model) {
+            Some(owner) if owner == home_card => LocalModelDisposition::Home,
+            Some(owner) => LocalModelDisposition::RoutedTo(owner),
+            None => LocalModelDisposition::Other,
+        };
+    }
+    if observation.provider_hint == Some("gemini-cli") {
+        if let Some(owner) = card_for_model(model) {
+            return if owner == home_card {
+                LocalModelDisposition::Home
+            } else {
+                LocalModelDisposition::RoutedTo(owner)
+            };
+        }
+    }
+    native_log_disposition(home_card, model)
+}
+
 fn record_home(
     observation: UsageObservation<'_>,
     date: NaiveDate,
@@ -295,14 +326,10 @@ fn record_home(
     let Some(model) = observation.model else {
         return own_series(accumulator);
     };
-    match native_log_disposition(home_card, model) {
-        LocalModelDisposition::Home
-            if !observation.home_is_fallback || card_for_model(model) == Some(home_card) =>
-        {
-            own_series(accumulator)
-        }
+    match observation_disposition(home_card, model, &observation) {
+        LocalModelDisposition::Home => own_series(accumulator),
         LocalModelDisposition::RoutedTo(_) => None,
-        LocalModelDisposition::Home | LocalModelDisposition::Other => {
+        LocalModelDisposition::Other => {
             let cost = observation.recorded_cost.or_else(|| {
                 estimate(
                     pricing,
@@ -362,6 +389,7 @@ fn served_by_local_runtime(observation: &UsageObservation<'_>) -> bool {
 fn record_routed(
     observation: UsageObservation<'_>,
     date: NaiveDate,
+    home_card: &str,
     target_card: &str,
     pricing: &ModelPricing,
     accumulator: &mut DailyUsageAccumulator,
@@ -370,7 +398,12 @@ fn record_routed(
         return false;
     }
     match observation.model {
-        Some(model) if card_for_model(model) == Some(target_card) => {
+        Some(model)
+            if matches!(
+                observation_disposition(home_card, model, &observation),
+                LocalModelDisposition::RoutedTo(owner) if owner == target_card
+            ) =>
+        {
             add_own_series(observation, date, target_card, false, pricing, accumulator)
         }
         _ => false,
@@ -449,8 +482,9 @@ fn estimate_from_card_rates(
     observation: &UsageObservation<'_>,
 ) -> Option<f64> {
     let tokens = observation.tokens;
+    let rate_card = card_for_model(model).unwrap_or(card);
     let rates = pricing.rates_at(
-        card,
+        rate_card,
         model,
         observation.timestamp,
         observation.tier,
@@ -678,8 +712,9 @@ mod tests {
                     let mut accumulator = DailyUsageAccumulator::default();
                     let landed =
                         record([observation], home, card, now(), &pricing, &mut accumulator);
+                    let expected_landed = inside && !(home == "antigravity" && card == "claude");
                     assert_eq!(
-                        landed.own_series, inside,
+                        landed.own_series, expected_landed,
                         "{home} -> {card}, {days_ago} days ago"
                     );
                 }
@@ -895,13 +930,18 @@ mod tests {
             let family = pricing.display_family(model);
             assert_ne!(family, model);
             for home in CARDS {
+                let target_card = if home == "antigravity" {
+                    "antigravity"
+                } else {
+                    "claude"
+                };
                 let mut accumulator = DailyUsageAccumulator::default();
                 let observation =
                     UsageObservation::new(now(), Some(model), tokens(1_000, 100), None);
                 record(
                     [observation],
                     home,
-                    "claude",
+                    target_card,
                     now(),
                     &pricing,
                     &mut accumulator,
@@ -959,15 +999,30 @@ mod tests {
 
         let pricing = test_bundled_pricing();
 
-        // Whitelisted CLI (Antigravity) inheriting a Claude model routed to the Claude Card -> no warning.
-        let mut claude_from_antigravity = DailyUsageAccumulator::default();
-        let ag_routed = UsageObservation {
+        // Whitelisted CLI (Antigravity) inheriting a Claude model stays on Antigravity -> no warning,
+        // and does not double-count onto the Claude Card.
+        let mut ag_home = DailyUsageAccumulator::default();
+        let ag_claude = UsageObservation {
             session_model_cli: Some(SessionModelCli::Antigravity),
             ..UsageObservation::new(now(), Some("claude-sonnet-4-5"), tokens(1_000, 100), None)
         };
         assert!(
             record(
-                [ag_routed],
+                [ag_claude],
+                "antigravity",
+                "antigravity",
+                now(),
+                &pricing,
+                &mut ag_home,
+            )
+            .own_series
+        );
+        assert!(ag_home.warnings().is_empty());
+
+        let mut claude_from_antigravity = DailyUsageAccumulator::default();
+        assert!(
+            !record(
+                [ag_claude],
                 "antigravity",
                 "claude",
                 now(),
