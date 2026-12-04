@@ -19,11 +19,11 @@ use super::{
 };
 use crate::{
     models::ResetClaimOutcome,
-    providers::relay::{Reading, ReadingError, Send, RELAYED_TOKEN},
+    providers::relay::{Reading, ReadingError, RelaySend, RELAYED_TOKEN},
 };
 
 pub(crate) fn reading(
-    send: Send<'_>,
+    send: RelaySend<'_>,
     account_id: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<Reading, ReadingError> {
@@ -73,7 +73,7 @@ pub(crate) fn reading(
 /// A credential a relay sends ChatGPT's reset-credit requests as, for a claim: `account` is its
 /// card, and `account_id` the ChatGPT account the requests name, as the reading's do.
 struct RelayedLogin<'a> {
-    send: Send<'a>,
+    send: RelaySend<'a>,
     account: &'a str,
     account_id: Option<&'a str>,
 }
@@ -82,7 +82,7 @@ struct RelayedLogin<'a> {
 /// provider's claims, sent through a relay.
 pub(crate) fn claim_reset(
     claims: &ResetClaims,
-    send: Send<'_>,
+    send: RelaySend<'_>,
     account: &str,
     account_id: Option<&str>,
     expiry: DateTime<Utc>,

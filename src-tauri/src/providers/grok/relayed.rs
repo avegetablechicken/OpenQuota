@@ -8,9 +8,9 @@ use super::{
     mapper::{map_credits, plan_name},
     GrokError,
 };
-use crate::providers::relay::{Reading, ReadingError, Send, RELAYED_TOKEN};
+use crate::providers::relay::{Reading, ReadingError, RelaySend, RELAYED_TOKEN};
 
-pub(crate) fn reading(send: Send<'_>) -> Result<Reading, ReadingError> {
+pub(crate) fn reading(send: RelaySend<'_>) -> Result<Reading, ReadingError> {
     let credits =
         send(&authenticated_request(CREDITS_URL, RELAYED_TOKEN)).map_err(ReadingError::Failed)?;
     let credits = read_response(&credits);

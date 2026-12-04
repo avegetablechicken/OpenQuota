@@ -18,10 +18,10 @@ use super::{
 };
 use crate::{
     models::{ResetClaimOutcome, ResetCreditKind},
-    providers::relay::{Reading, ReadingError, Send, RELAYED_TOKEN},
+    providers::relay::{Reading, ReadingError, RelaySend, RELAYED_TOKEN},
 };
 
-pub(crate) fn reading(send: Send<'_>, now: DateTime<Utc>) -> Result<Reading, ReadingError> {
+pub(crate) fn reading(send: RelaySend<'_>, now: DateTime<Utc>) -> Result<Reading, ReadingError> {
     let ask = |user_agent, cli_app| -> Result<UsageResponse, ReadingError> {
         let request = usage_request(
             OFFICIAL_USAGE_URL,
@@ -68,7 +68,7 @@ pub(crate) fn reading(send: Send<'_>, now: DateTime<Utc>) -> Result<Reading, Rea
 /// The credential a relay sends Claude's reset requests as, for a claim. The requests go to
 /// Claude itself, never through a local endpoint override.
 struct RelayedLogin<'a> {
-    send: Send<'a>,
+    send: RelaySend<'a>,
 }
 
 impl ResetClaimLogin for RelayedLogin<'_> {
@@ -116,7 +116,7 @@ impl ResetClaimLogin for RelayedLogin<'_> {
 /// profile is the account's.
 pub(crate) fn claim_reset(
     claims: &ResetClaims,
-    send: Send<'_>,
+    send: RelaySend<'_>,
     account: &str,
     expiry: Option<DateTime<Utc>>,
     kind: Option<ResetCreditKind>,

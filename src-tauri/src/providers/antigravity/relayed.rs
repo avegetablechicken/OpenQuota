@@ -6,9 +6,9 @@ use super::{
     client::{cloud_request, read_cloud, CloudOutcome, CLOUD_BASES},
     fetch_remote_with, AntigravityError,
 };
-use crate::providers::relay::{Reading, ReadingError, Send, RELAYED_TOKEN};
+use crate::providers::relay::{Reading, ReadingError, RelaySend, RELAYED_TOKEN};
 
-pub(crate) fn reading(send: Send<'_>) -> Result<Reading, ReadingError> {
+pub(crate) fn reading(send: RelaySend<'_>) -> Result<Reading, ReadingError> {
     let snapshot = fetch_remote_with(|path, body, user_agent| {
         // As the official provider: each host in turn, the daily one first.
         for base in CLOUD_BASES {

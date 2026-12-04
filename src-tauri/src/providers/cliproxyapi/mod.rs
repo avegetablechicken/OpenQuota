@@ -498,7 +498,7 @@ impl CliProxyApiProvider {
 /// A credential's reading, asked of its upstream as the official provider asks.
 fn relayed_reading(
     upstream: Upstream,
-    send: crate::providers::relay::Send<'_>,
+    send: crate::providers::relay::RelaySend<'_>,
     credential: &Credential,
     now: DateTime<Utc>,
 ) -> Result<Reading, ReadingError> {

@@ -93,7 +93,7 @@ impl UpstreamResponse {
 }
 
 /// Sends one request as a credential and returns its answer, or why the relay could not.
-pub type Send<'a> = &'a dyn Fn(&UpstreamRequest) -> Result<UpstreamResponse, String>;
+pub type RelaySend<'a> = &'a dyn Fn(&UpstreamRequest) -> Result<UpstreamResponse, String>;
 
 /// An account's reading, as its official provider reads it, from requests a relay sent.
 #[derive(Debug, Clone, Default, PartialEq)]
