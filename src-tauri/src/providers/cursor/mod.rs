@@ -255,7 +255,7 @@ impl CursorProvider {
                 message,
             )?;
             let history = self.fetch_usage_history(current_token, now);
-            return Ok(snapshot(mapped, history, Vec::new(), now));
+            return Ok(snapshot_with_history(mapped, history, Vec::new(), now));
         }
         if PlanUsageFacts::new(&usage).should_try_generic_request_fallback() {
             if let Ok(mapped) = self.request_based_result(
@@ -267,15 +267,28 @@ impl CursorProvider {
             }
         }
 
-        let credits = self
-            .client
-            .fetch_credits(current_token)
+        // Credits and the Stripe balance only add to the usage: when they cannot be reached the
+        // usage still shows, with a warning instead of silently missing values.
+        let mut warnings = Vec::new();
+        let credits = self.client.fetch_credits(current_token);
+        let stripe = self.client.fetch_stripe_balance(current_token);
+        let credits_unreachable = credits
+            .as_ref()
+            .map_or(true, |response| response.status.is_server_error());
+        // A login without a web session has no Stripe balance to read.
+        let stripe_unreachable = match &stripe {
+            Ok(Some(response)) => response.status.is_server_error(),
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        if credits_unreachable || stripe_unreachable {
+            warnings.push("Cursor credits could not be refreshed.".to_owned());
+        }
+        let credits = credits
             .ok()
             .filter(|response| response.status.is_success())
             .and_then(|response| response.json());
-        let stripe = self
-            .client
-            .fetch_stripe_balance(current_token)
+        let stripe = stripe
             .ok()
             .flatten()
             .filter(|response| response.status.is_success())
@@ -287,7 +300,7 @@ impl CursorProvider {
             stripe_balance_cents(stripe.as_ref()),
         )?;
         let history = self.fetch_usage_history(current_token, now);
-        Ok(snapshot(mapped, history, Vec::new(), now))
+        Ok(snapshot_with_history(mapped, history, warnings, now))
     }
 
     fn fetch_usage_with_retry(
@@ -476,35 +489,52 @@ impl CursorProvider {
         body
     }
 
-    fn fetch_usage_history(&self, access_token: &str, now: chrono::DateTime<Utc>) -> UsageHistory {
+    /// The last 30 days of usage, or None when the export could not be read. A login without a
+    /// web session has no export, which is an empty history rather than a failure.
+    fn fetch_usage_history(
+        &self,
+        access_token: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> Option<UsageHistory> {
         let local_now = now.with_timezone(&Local);
         let start_date = local_now.date_naive().checked_sub_days(Days::new(29));
         let Some(start) = start_date
             .and_then(|date| date.and_hms_opt(0, 0, 0))
             .and_then(|date| Local.from_local_datetime(&date).earliest())
         else {
-            return UsageHistory::default();
+            return Some(UsageHistory::default());
         };
-        let Some(response) = self
-            .client
-            .fetch_usage_csv(
-                access_token,
-                start.timestamp_millis(),
-                now.timestamp_millis(),
-            )
-            .ok()
-            .flatten()
-            .filter(|response| response.status.is_success())
-        else {
-            return UsageHistory::default();
+        let response = match self.client.fetch_usage_csv(
+            access_token,
+            start.timestamp_millis(),
+            now.timestamp_millis(),
+        ) {
+            Ok(Some(response)) if response.status.is_success() => response,
+            Ok(None) => return Some(UsageHistory::default()),
+            Ok(Some(_)) | Err(_) => return None,
         };
-        let Ok(csv) = std::str::from_utf8(&response.body) else {
-            return UsageHistory::default();
-        };
+        let csv = std::str::from_utf8(&response.body).ok()?;
         let pricing = self.pricing.current();
         let rows = parse_usage_csv(csv, &pricing);
-        usage_history(&rows, now, &pricing)
+        Some(usage_history(&rows, now, &pricing))
     }
+}
+
+/// A snapshot whose history, when it could not be read, is left out with a warning so the cached
+/// history stays (see `refresh_for_service`).
+fn snapshot_with_history(
+    mapped: mapper::CursorMappedUsage,
+    history: Option<UsageHistory>,
+    mut warnings: Vec<String>,
+    refreshed_at: chrono::DateTime<Utc>,
+) -> ProviderSnapshot {
+    let Some(history) = history else {
+        warnings.push("Cursor usage history could not be refreshed.".to_owned());
+        let mut snapshot = snapshot(mapped, UsageHistory::default(), warnings, refreshed_at);
+        snapshot.usage_histories = UsageHistories::default();
+        return snapshot;
+    };
+    snapshot(mapped, history, warnings, refreshed_at)
 }
 
 fn snapshot(
@@ -562,6 +592,20 @@ impl crate::providers::UsageProvider for CursorProvider {
 
     fn has_local_credentials(&self) -> bool {
         CursorAuthState::has_local_credentials()
+    }
+
+    fn refresh_for_service(
+        &self,
+    ) -> Result<crate::providers::ProviderRefresh, crate::providers::ProviderError> {
+        let snapshot = crate::providers::UsageProvider::refresh(self)?;
+        // A history that could not be read is left out; the cached one stays.
+        let keep_previous_history = snapshot.usage_histories.account.is_none();
+        Ok(crate::providers::ProviderRefresh {
+            snapshot,
+            cache_identity: self.cache_identity().resolved_value().map(str::to_owned),
+            account: None,
+            keep_previous_history,
+        })
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, crate::providers::ProviderError> {
@@ -747,6 +791,32 @@ mod tests {
             }
         });
         (base, requests)
+    }
+
+    #[test]
+    fn an_unread_history_is_left_out_with_a_warning() {
+        let mapped = || super::mapper::CursorMappedUsage {
+            plan: Some("Pro".into()),
+            quotas: Vec::new(),
+            value_metrics: Vec::new(),
+        };
+        let now = Utc::now();
+
+        let unread = super::snapshot_with_history(mapped(), None, Vec::new(), now);
+        assert!(unread.usage_histories.account.is_none());
+        assert_eq!(
+            unread.warnings,
+            ["Cursor usage history could not be refreshed."]
+        );
+
+        let read = super::snapshot_with_history(
+            mapped(),
+            Some(crate::models::UsageHistory::default()),
+            Vec::new(),
+            now,
+        );
+        assert!(read.usage_histories.account.is_some());
+        assert!(read.warnings.is_empty());
     }
 
     #[test]
