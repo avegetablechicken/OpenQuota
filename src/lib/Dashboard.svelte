@@ -34,7 +34,7 @@
     isCliProxyApiProvider,
     parseCliProxyApiId,
   } from './cliProxyApi';
-  import { moveProviderBlock } from './providerOrder';
+  import { isDashboardCard, moveProviderBlock } from './providerOrder';
   import {
     isSub2ApiSubscription,
     officialMetricIdFor,
@@ -296,15 +296,7 @@
   const enabledProviders = $derived.by(() => {
     const indexed = settings.providers
       .map((provider, index) => ({ provider, index }))
-      .filter(
-        ({ provider }) =>
-          provider.enabled &&
-          catalog.provider(provider.id) &&
-          // A CLIProxyAPI card shows only once its server's connection is saved.
-          (provider.detected || !isCliProxyApiProvider(provider.id)) &&
-          (!strictActiveConfiguration ||
-            !(viewState.inactiveProviderIds?.includes(provider.id) ?? false)),
-      );
+      .filter(({ provider }) => isDashboardCard(provider, settings, viewState, catalog));
     if (!strictActiveConfiguration) return indexed.map(({ provider }) => provider);
     const officialOrder = new Map(
       settings.providers.map((provider, index) => [provider.id, index]),

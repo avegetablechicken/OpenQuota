@@ -1,4 +1,26 @@
-import type { ProviderLayout } from './types';
+import { isCliProxyApiProvider } from './cliProxyApi';
+import type { ProviderCatalogIndex } from './metrics';
+import type { AppSettings, ProviderLayout, UsageViewState } from './types';
+
+/**
+ * Whether a provider's card is on the dashboard: enabled, in the catalog, a CLIProxyAPI card only
+ * once its server's connection is saved, and in strict active-configuration mode not inactive.
+ * The window's refresh deferral reads the same rule, so both agree on which cards are shown.
+ */
+export function isDashboardCard(
+  provider: ProviderLayout,
+  settings: Pick<AppSettings, 'strictActiveConfiguration'>,
+  viewState: Pick<UsageViewState, 'inactiveProviderIds'>,
+  catalog: ProviderCatalogIndex,
+): boolean {
+  const strict = settings.strictActiveConfiguration ?? true;
+  return (
+    provider.enabled &&
+    Boolean(catalog.provider(provider.id)) &&
+    (provider.detected || !isCliProxyApiProvider(provider.id)) &&
+    (!strict || !(viewState.inactiveProviderIds?.includes(provider.id) ?? false))
+  );
+}
 
 /**
  * Moves a block of enabled providers to where `target`'s block is, as a drag in Customize does:

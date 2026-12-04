@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { moveProviderBlock } from './providerOrder';
+import { ProviderCatalogIndex } from './metrics';
+import { isDashboardCard, moveProviderBlock } from './providerOrder';
 import type { ProviderLayout } from './types';
 
 function layouts(ids: string) {
@@ -41,5 +42,36 @@ describe('moveProviderBlock', () => {
     const providers = layouts('a b!');
     expect(moveProviderBlock(providers, ['b'], ['a'])).toBeNull();
     expect(moveProviderBlock(providers, ['a'], ['a'])).toBeNull();
+  });
+});
+
+describe('isDashboardCard', () => {
+  const catalog = new ProviderCatalogIndex({
+    providers: ['codex', 'sub2api', 'cliproxyapi@codex'].map((id) => ({
+      id,
+      displayName: id,
+      shortName: id,
+      fallbackEnabled: false,
+      localUsageSourceNote: null,
+      links: [],
+      metrics: [],
+    })),
+  });
+  const [codex, sub2api, cliProxyApi] = layouts('codex sub2api cliproxyapi@codex');
+  const viewState = { inactiveProviderIds: ['codex'] };
+
+  it('hides inactive cards only in strict active-configuration mode', () => {
+    expect(isDashboardCard(codex, {}, viewState, catalog)).toBe(false);
+    expect(isDashboardCard(codex, { strictActiveConfiguration: false }, viewState, catalog)).toBe(
+      true,
+    );
+    expect(isDashboardCard(sub2api, {}, viewState, catalog)).toBe(true);
+  });
+
+  it('hides disabled, unknown and unsaved CLIProxyAPI cards', () => {
+    expect(isDashboardCard({ ...sub2api, enabled: false }, {}, {}, catalog)).toBe(false);
+    expect(isDashboardCard({ ...sub2api, id: 'unknown' }, {}, {}, catalog)).toBe(false);
+    expect(isDashboardCard({ ...cliProxyApi, detected: false }, {}, {}, catalog)).toBe(false);
+    expect(isDashboardCard(cliProxyApi, {}, {}, catalog)).toBe(true);
   });
 });

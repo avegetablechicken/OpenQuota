@@ -56,11 +56,11 @@
     cliProxyApiServerName,
     cliProxyApiServerScreen,
     connectionAccountName,
-    isCliProxyApiProvider,
     parseCliProxyApiId,
     parseCliProxyApiServerScreen,
   } from './lib/cliProxyApi';
   import CliProxyApiServerDetail from './lib/CliProxyApiServerDetail.svelte';
+  import { isDashboardCard } from './lib/providerOrder';
   import {
     isSub2ApiSubscription,
     sub2ApiUpstreams,
@@ -114,14 +114,9 @@
   const anyVisibleRefreshing = $derived.by(() => {
     const current = settingsState?.settings;
     if (!current) return anyRefreshing;
-    const strict = current.strictActiveConfiguration ?? true;
-    const inactive = viewState.inactiveProviderIds ?? [];
     return current.providers.some(
       (provider) =>
-        provider.enabled &&
-        catalog.provider(provider.id) &&
-        (provider.detected || !isCliProxyApiProvider(provider.id)) &&
-        (!strict || !inactive.includes(provider.id)) &&
+        isDashboardCard(provider, current, viewState, catalog) &&
         Boolean(viewState.providers[provider.id]?.refreshing),
     );
   });
