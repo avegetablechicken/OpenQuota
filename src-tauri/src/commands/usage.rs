@@ -37,11 +37,17 @@ pub async fn claim_reset_credit(
     kind: Option<ResetCreditKind>,
     redeem_request_id: String,
 ) -> Result<ResetClaimOutcome, String> {
+    // A claim refused before anything is sent is Failed, not an error: the frontend reads a
+    // rejected command as a lost answer and blocks the credit as Uncertain until it expires.
+    let refused = |reason: &str| {
+        crate::app_warn!("reset", "reset claim for {provider_id} not sent: {reason}");
+        Ok(ResetClaimOutcome::Failed)
+    };
     if !settings.enabled_provider_ids().contains(&provider_id) {
-        return Err("Provider is not enabled.".to_owned());
+        return refused("provider is not enabled");
     }
     let Some(provider) = registry.runtime(&provider_id) else {
-        return Err("Provider is not available.".to_owned());
+        return refused("provider is not available");
     };
     let claim = ResetCreditClaim {
         account,
@@ -50,10 +56,13 @@ pub async fn claim_reset_credit(
         request_id: redeem_request_id,
     };
     // A claim stopped part way may have been applied.
-    let outcome = tauri::async_runtime::spawn_blocking(move || provider.claim_reset_credit(&claim))
-        .await
-        .unwrap_or(Some(ResetClaimOutcome::Uncertain))
-        .ok_or_else(|| "This card has no reset credits to claim.".to_owned())?;
+    let Some(outcome) =
+        tauri::async_runtime::spawn_blocking(move || provider.claim_reset_credit(&claim))
+            .await
+            .unwrap_or(Some(ResetClaimOutcome::Uncertain))
+    else {
+        return refused("the card has no reset credits to claim");
+    };
 
     // An uncertain claim may have been applied; refresh once without resending it.
     if outcome != ResetClaimOutcome::Failed {
