@@ -82,6 +82,9 @@ pub struct Sub2ApiProvider {
     track: Mutex<(Option<&'static str>, Option<MarkerRoute>)>,
     session: Mutex<Option<CachedSession>>,
     model_families: Mutex<Option<subscription::CachedModelFamilies>>,
+    /// Each account's last quota reading, by connection cache key and account id, kept on the
+    /// card when a later reading of only that account fails.
+    last_accounts: Mutex<HashMap<(String, String), ProviderSnapshot>>,
 }
 
 impl Sub2ApiProvider {
@@ -107,6 +110,7 @@ impl Sub2ApiProvider {
             track: Mutex::new((track, route)),
             session: Mutex::new(None),
             model_families: Mutex::new(None),
+            last_accounts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -245,13 +249,24 @@ impl Sub2ApiProvider {
         self.refresh_snapshot_with_preview(config, &|_| {})
     }
 
-    /// Fetches every account's quota first and hands that to `preview`, then syncs usage
-    /// summaries. The quota preview stays visible while server statistics are loading.
+    #[cfg(test)]
     fn refresh_snapshot_with_preview(
         &self,
         config: &StoredConfig,
         preview: &dyn Fn(ProviderSnapshot),
     ) -> Result<ProviderSnapshot, Sub2ApiError> {
+        self.read_with_preview(config, preview)
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    /// Fetches every account's quota first and hands that to `preview`, then syncs usage
+    /// summaries. The quota preview stays visible while server statistics are loading. Returns
+    /// whether the usage history was read; when it was not, the cached history stays.
+    fn read_with_preview(
+        &self,
+        config: &StoredConfig,
+        preview: &dyn Fn(ProviderSnapshot),
+    ) -> Result<(ProviderSnapshot, bool), Sub2ApiError> {
         let client = Sub2ApiClient::for_provider(&config.base_url, &self.provider_id)?;
         if config.mode == Sub2ApiMode::Subscription {
             let key = config.subscription_key()?;
@@ -267,37 +282,88 @@ impl Sub2ApiProvider {
             } else {
                 Some(config.upstream.provider_id().to_owned())
             };
-            return Ok(snapshot);
+            return Ok((snapshot, true));
         }
         let mut session = self.session(config)?;
         let accounts = self.with_session(config, &mut session, |token| {
             client.accounts(token, config.upstream)
         })?;
         let now = Utc::now();
+        let cache_key = config.cache_key().to_owned();
         let mut snapshots = Vec::with_capacity(accounts.len());
+        let mut failures = Vec::new();
         for account in &accounts {
-            let snapshot = self.with_session(config, &mut session, |token| {
+            let id = account.id.to_string();
+            let key = (cache_key.clone(), id.clone());
+            // One account the server cannot read does not take its siblings' readings with it:
+            // it keeps its last reading with a warning. Only a connection where every account
+            // fails is an error, which keeps the whole cached card.
+            let snapshot = match self.with_session(config, &mut session, |token| {
                 self.account_quota(config, &client, token, account, now)
-            })?;
+            }) {
+                Ok(snapshot) => {
+                    if let Ok(mut last) = self.last_accounts.lock() {
+                        last.insert(key, snapshot.clone());
+                    }
+                    snapshot
+                }
+                Err(error) => {
+                    let mut kept = self
+                        .last_accounts
+                        .lock()
+                        .ok()
+                        .and_then(|last| last.get(&key).cloned())
+                        .unwrap_or_else(|| self.empty_snapshot(Vec::new()));
+                    kept.warnings
+                        .push(format!("Sub2API could not read this account. {error}"));
+                    failures.push(error);
+                    kept
+                }
+            };
             snapshots.push(crate::models::AccountSnapshot {
-                id: account.id.to_string(),
+                id,
                 name: format!("Sub2API · {} · {}", config.upstream, account.name),
                 snapshot,
+            });
+        }
+        if failures.len() == accounts.len() {
+            if let Some(error) = failures.into_iter().next() {
+                return Err(error);
+            }
+        }
+        if let Ok(mut last) = self.last_accounts.lock() {
+            // Accounts no longer listed, and other connections', lose their kept reading.
+            last.retain(|(key, id), _| {
+                *key == cache_key && snapshots.iter().any(|account| &account.id == id)
             });
         }
         preview(self.connection_snapshot(snapshots.clone(), UsageHistory::default()));
 
         let mut total = AccountStats::default();
         for (account, snapshot) in accounts.iter().zip(&mut snapshots) {
-            let stats = self.with_session(config, &mut session, |token| {
+            let stats = match self.with_session(config, &mut session, |token| {
                 client.stats(token, account.id)
-            })?;
+            }) {
+                Ok(stats) => stats,
+                // The quotas are already read; the history stays as it was cached.
+                Err(error) => {
+                    let mut connection =
+                        self.connection_snapshot(snapshots, UsageHistory::default());
+                    connection
+                        .warnings
+                        .push(format!("Sub2API usage history could not be read. {error}"));
+                    return Ok((connection, false));
+                }
+            };
             total.history.extend(stats.history.iter().cloned());
             total.models.extend(stats.models.iter().cloned());
             snapshot.snapshot.usage_histories =
                 UsageHistories::account(stats.into_standard_history(now));
         }
-        Ok(self.connection_snapshot(snapshots, total.into_standard_history(now)))
+        Ok((
+            self.connection_snapshot(snapshots, total.into_standard_history(now)),
+            true,
+        ))
     }
 
     /// Runs one administrator request, logging in again once if the cached token expired.
@@ -694,19 +760,23 @@ impl UsageProvider for Sub2ApiProvider {
             .ok_or(Sub2ApiError::MissingConfig)?;
         let config = &connections.active;
         let cache_identity = config.cache_key();
-        let mut snapshot = self.refresh_snapshot_with_preview(config, &|snapshot| {
+        let (mut snapshot, history_read) = self.read_with_preview(config, &|snapshot| {
             preview(super::ProviderRefresh {
+                keep_previous_history: false,
                 snapshot,
                 cache_identity: Some(cache_identity.to_owned()),
                 account: None,
             })
         })?;
-        self.append_key_usage(
-            config,
-            connections.for_mode(Sub2ApiMode::Subscription),
-            &mut snapshot,
-        );
+        if history_read {
+            self.append_key_usage(
+                config,
+                connections.for_mode(Sub2ApiMode::Subscription),
+                &mut snapshot,
+            );
+        }
         Ok(super::ProviderRefresh {
+            keep_previous_history: !history_read,
             snapshot,
             cache_identity: Some(cache_identity.to_owned()),
             account: None,

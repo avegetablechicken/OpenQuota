@@ -527,6 +527,7 @@ impl UsageProvider for AccountSwitchProvider {
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         Ok(ProviderRefresh {
+            keep_previous_history: false,
             snapshot: test_snapshot("codex"),
             cache_identity: Some(self.identity.clone()),
             account: Some(AccountRefresh {
@@ -599,12 +600,14 @@ impl UsageProvider for PreviewProvider {
     ) -> Result<ProviderRefresh, ProviderError> {
         self.previews_requested.fetch_add(1, Ordering::SeqCst);
         preview(ProviderRefresh {
+            keep_previous_history: false,
             snapshot: self.snapshot("preview", None),
             cache_identity: Some("server".into()),
             account: None,
         });
         self.wait_for_release();
         Ok(ProviderRefresh {
+            keep_previous_history: false,
             snapshot: self.snapshot("final", Some("fresh")),
             cache_identity: Some("server".into()),
             account: None,
@@ -880,6 +883,7 @@ fn zero_sessions_with_an_active_reset_stay_started_for_live_and_cached_data() {
             .apply_refresh_result(
                 &id,
                 Ok(ProviderRefresh {
+                    keep_previous_history: false,
                     snapshot: snapshot.clone(),
                     cache_identity: None,
                     account: None,
@@ -898,6 +902,7 @@ fn zero_sessions_with_an_active_reset_stay_started_for_live_and_cached_data() {
             .apply_refresh_result(
                 &id,
                 Ok(ProviderRefresh {
+                    keep_previous_history: false,
                     snapshot,
                     cache_identity: None,
                     account: None,
@@ -1025,6 +1030,7 @@ fn zero_sessions_without_an_active_reset_are_not_started() {
             .apply_refresh_result(
                 &id,
                 Ok(ProviderRefresh {
+                    keep_previous_history: false,
                     snapshot,
                     cache_identity: None,
                     account: None,
@@ -2114,6 +2120,7 @@ impl UsageProvider for ReviewRefreshProvider {
         });
         self.online_done.store(1, Ordering::SeqCst);
         Ok(ProviderRefresh {
+            keep_previous_history: false,
             snapshot,
             cache_identity: Some("new-identity".into()),
             account: self.account.then(|| AccountRefresh {
@@ -2292,6 +2299,7 @@ fn legacy_local_history_survives_online_commit_and_failed_scan() {
     service.apply_refresh_result(
         "codex",
         Ok(ProviderRefresh {
+            keep_previous_history: false,
             snapshot: test_snapshot("codex"),
             cache_identity: None,
             account: None,

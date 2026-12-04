@@ -1667,7 +1667,7 @@ fn grok_accounts_show_their_billing_period() {
 async fn failed_refresh_preserves_all_cached_accounts_on_disk_and_recovers() {
     use crate::{
         models::{ProviderDefinition, SnapshotSource},
-        providers::{ProviderError, ProviderRegistry},
+        providers::{ProviderError, ProviderRefresh, ProviderRegistry},
         service::ProviderService,
     };
 
@@ -1684,20 +1684,42 @@ async fn failed_refresh_preserves_all_cached_accounts_on_disk_and_recovers() {
         fn has_local_credentials(&self) -> bool {
             true
         }
+        fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
+            let (snapshot, history_read) = self
+                .provider
+                .read_with_preview(&self.config, &|_| {})
+                .map_err(ProviderError::from)?;
+            Ok(ProviderRefresh {
+                snapshot,
+                cache_identity: self.cache_identity().resolved_value().map(str::to_owned),
+                account: None,
+                keep_previous_history: !history_read,
+            })
+        }
         fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-            self.provider
-                .refresh_snapshot(&self.config)
-                .map_err(ProviderError::from)
+            Ok(self.refresh_for_service()?.snapshot)
         }
     }
 
-    // Discovery, a later account's quota, and history must all preserve the same cache.
+    let last_30_days = |snapshot: &ProviderSnapshot| {
+        snapshot
+            .usage_histories
+            .account
+            .as_ref()
+            .and_then(|history| history.last_30_days.as_ref())
+            .map(|summary| summary.tokens)
+    };
+
+    // Discovery failing keeps the whole cached card. A later account's quota failing keeps that
+    // account's last reading with a warning, and history failing keeps the cached history; the
+    // other readings are fresh either way.
     for failed_stage in 0..3 {
         let page = r#"{"code":0,"data":{"items":[{"id":7,"name":"First"},{"id":8,"name":"Second"}],"total":2}}"#.to_owned();
         let quota = format!(r#"{{"code":0,"data":{CLAUDE_USAGE_DATA}}}"#);
         let no_resets =
             r#"{"code":0,"data":{"eligible":true,"available_count":0,"credits":[]}}"#.to_owned();
         let now = Utc::now();
+        let outage = || (503, "temporary outage".to_owned());
         let mut responses = vec![
             (
                 200,
@@ -1709,21 +1731,28 @@ async fn failed_refresh_preserves_all_cached_accounts_on_disk_and_recovers() {
             (200, quota.clone()),
             (200, no_resets.clone()),
             (200, usage_data(7, now)),
+            (200, usage_data(8, now)),
         ];
-
-        responses.push((200, usage_data(8, now)));
-
-        if failed_stage > 0 {
-            responses.extend([(200, page), (200, quota.clone()), (200, no_resets.clone())]);
-            if failed_stage == 2 {
-                responses.extend([
-                    (200, quota.clone()),
-                    (200, no_resets.clone()),
-                    (200, usage_data(7, now)),
-                ]);
-            }
+        match failed_stage {
+            0 => responses.push(outage()),
+            1 => responses.extend([
+                (200, page.clone()),
+                (200, quota.clone()),
+                (200, no_resets.clone()),
+                outage(),
+                (200, usage_data(7, now)),
+                (200, usage_data(8, now)),
+            ]),
+            _ => responses.extend([
+                (200, page.clone()),
+                (200, quota.clone()),
+                (200, no_resets.clone()),
+                (200, quota.clone()),
+                (200, no_resets.clone()),
+                (200, usage_data(7, now)),
+                outage(),
+            ]),
         }
-        responses.push((503, "temporary outage".into()));
         responses.extend([
             (
                 200,
@@ -1765,30 +1794,41 @@ async fn failed_refresh_preserves_all_cached_accounts_on_disk_and_recovers() {
         assert!(successful.error.is_none());
         let cached = successful.snapshot.unwrap();
         assert_eq!(cached.accounts.as_ref().unwrap().len(), 2);
-        assert_eq!(
-            cached
-                .usage_histories
-                .account
-                .as_ref()
-                .unwrap()
-                .last_30_days
-                .as_ref()
-                .unwrap()
-                .tokens,
-            7000
-        );
+        assert_eq!(last_30_days(&cached), Some(7000));
 
         let failed = service.refresh("sub2api", true).await;
-        assert_eq!(
-            failed.error_kind,
-            Some(crate::models::ProviderErrorKind::Network)
-        );
-        assert_eq!(failed.snapshot.as_ref(), Some(&cached));
+        let shown = failed.snapshot.clone().unwrap();
+        match failed_stage {
+            0 => {
+                assert_eq!(
+                    failed.error_kind,
+                    Some(crate::models::ProviderErrorKind::Network)
+                );
+                assert_eq!(shown, cached);
+            }
+            1 => {
+                assert!(failed.error.is_none());
+                let accounts = shown.accounts.as_ref().unwrap();
+                let cached_accounts = cached.accounts.as_ref().unwrap();
+                assert!(accounts[0].snapshot.warnings.is_empty());
+                assert_eq!(accounts[1].snapshot.warnings.len(), 1);
+                assert_eq!(
+                    accounts[1].snapshot.quotas,
+                    cached_accounts[1].snapshot.quotas
+                );
+            }
+            _ => {
+                assert!(failed.error.is_none());
+                assert_eq!(shown.warnings.len(), 1);
+                assert_eq!(shown.accounts.as_ref().unwrap().len(), 2);
+                assert_eq!(last_30_days(&shown), Some(7000));
+            }
+        }
         drop(service);
         let restarted = Arc::new(ProviderService::new(registry, storage));
         let restored = restarted.state().providers.remove("sub2api").unwrap();
         assert_eq!(restored.source, SnapshotSource::Cache);
-        assert_eq!(restored.snapshot.as_ref(), Some(&cached));
+        assert_eq!(restored.snapshot.as_ref(), Some(&shown));
 
         let recovered = restarted.refresh("sub2api", true).await;
         assert!(recovered.error.is_none());

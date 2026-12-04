@@ -78,6 +78,9 @@ pub struct ProviderRefresh {
     pub snapshot: ProviderSnapshot,
     pub cache_identity: Option<String>,
     pub account: Option<AccountRefresh>,
+    /// The usage history could not be read this time: keep the cached history of the same cache
+    /// identity instead of the snapshot's, which is empty or incomplete.
+    pub keep_previous_history: bool,
 }
 
 impl<'a> CacheIdentity<'a> {
@@ -176,6 +179,7 @@ pub trait UsageProvider: Send + Sync {
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         let snapshot = self.refresh()?;
         Ok(ProviderRefresh {
+            keep_previous_history: false,
             snapshot,
             cache_identity: self.cache_identity().resolved_value().map(str::to_owned),
             account: None,

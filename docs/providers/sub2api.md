@@ -90,6 +90,10 @@ summary if a refresh fails.
 
 Quota is shown first. The refresh icon keeps spinning while summaries are
 loading, then stops when the refresh completes or fails. Failures show an error.
+In administrator mode, an account whose quota cannot be read keeps its last
+reading with a warning while the other accounts update; only a refresh where
+every account fails is an error. If the summaries cannot be read, the fresh
+quotas stay and the cached summaries remain, with a warning.
 Each account keeps its own summary, and the connection total combines the active
 accounts. Requests use gzip when supported by the server.
 

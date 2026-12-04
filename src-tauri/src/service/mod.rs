@@ -664,6 +664,18 @@ impl ProviderService {
             Ok(refresh)
         });
         let result = result.map(|mut refresh| {
+            if refresh.keep_previous_history {
+                let identity = match refresh.cache_identity.as_deref() {
+                    Some(identity) => CacheIdentity::Resolved(identity),
+                    None => CacheIdentity::Unscoped,
+                };
+                if let Ok(Some(previous)) = self
+                    .storage
+                    .load_snapshot_for_identity(provider_id, identity)
+                {
+                    carry_usage_histories(&previous, &mut refresh.snapshot);
+                }
+            }
             if let Some(previous) = self.provider_state(provider_id).snapshot {
                 for quota in &refresh.snapshot.quotas {
                     if let Some(old) = previous.quotas.iter().find(|old| old.id == quota.id) {

@@ -783,6 +783,7 @@ impl crate::providers::UsageProvider for ClaudeProvider {
     ) -> Result<crate::providers::ProviderRefresh, crate::providers::ProviderError> {
         let (snapshot, identity) = self.refresh_inner().map_err(provider_error)?;
         Ok(crate::providers::ProviderRefresh {
+            keep_previous_history: false,
             snapshot,
             cache_identity: identity.clone(),
             account: identity.map(|identity| crate::providers::AccountRefresh {
