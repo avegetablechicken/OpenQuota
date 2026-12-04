@@ -236,10 +236,15 @@ async fn change_settings(
 }
 
 async fn refresh(app: &impl CredentialApp, provider_ids: &[String]) {
+    // A change can refresh several cards (a CLIProxyAPI server has one per upstream); each shows
+    // as soon as it is read instead of all waiting for the slowest.
     for provider_id in provider_ids {
         app.refresh(provider_id).await;
+        app.usage_changed();
     }
-    app.usage_changed();
+    if provider_ids.is_empty() {
+        app.usage_changed();
+    }
     app.finish();
 }
 
@@ -448,6 +453,24 @@ mod tests {
         fn() -> SettingsChange,
         &'static [Event],
     );
+
+    #[test]
+    fn each_refreshed_card_shows_before_the_next_is_read() {
+        let (app, _directory) = recorder(true);
+        let ids = [
+            "cliproxyapi@codex".to_owned(),
+            "cliproxyapi@claude".to_owned(),
+        ];
+        tauri::async_runtime::block_on(super::refresh(&*app, &ids));
+        assert_eq!(
+            *app.events.lock().unwrap(),
+            [Refresh, Usage, Refresh, Usage, Finish]
+        );
+
+        let (app, _directory) = recorder(true);
+        tauri::async_runtime::block_on(super::refresh(&*app, &[]));
+        assert_eq!(*app.events.lock().unwrap(), [Usage, Finish]);
+    }
 
     #[test]
     fn each_credential_command_tells_the_app_what_changed() {
