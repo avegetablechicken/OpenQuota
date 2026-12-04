@@ -20,7 +20,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
 };
@@ -294,36 +294,47 @@ impl CliProxyApiProvider {
         let client = self.server.client(&stored)?;
         let credentials = client.credentials(self.upstream)?;
         let now = Utc::now();
-        let mut accounts = Vec::with_capacity(credentials.len());
-        for batch in credentials.chunks(RELAYS_AT_ONCE) {
-            let read = std::thread::scope(|scope| {
-                let readers: Vec<_> = batch
-                    .iter()
-                    .map(|credential| {
-                        let client = &client;
-                        scope.spawn(move || {
-                            let send = |request: &UpstreamRequest| {
-                                client.relay(&credential.auth_index, request)
-                            };
-                            relayed_reading(self.upstream, &send, credential, now)
-                        })
+        // A pool of readers takes the next credential as each finishes, so one slow credential
+        // holds up only its own slot.
+        let next = AtomicUsize::new(0);
+        let readings: Vec<Mutex<Option<Result<Reading, ReadingError>>>> =
+            credentials.iter().map(|_| Mutex::new(None)).collect();
+        std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..RELAYS_AT_ONCE.min(credentials.len()))
+                .map(|_| {
+                    scope.spawn(|| loop {
+                        let index = next.fetch_add(1, Ordering::SeqCst);
+                        let Some(credential) = credentials.get(index) else {
+                            break;
+                        };
+                        let send = |request: &UpstreamRequest| {
+                            client.relay(&credential.auth_index, request)
+                        };
+                        let reading = relayed_reading(self.upstream, &send, credential, now);
+                        if let Ok(mut slot) = readings[index].lock() {
+                            *slot = Some(reading);
+                        }
                     })
-                    .collect();
-                readers
-                    .into_iter()
-                    .map(|reader| {
-                        reader.join().unwrap_or_else(|_| {
-                            Err(ReadingError::Failed(
-                                "The credential's reading stopped unexpectedly.".into(),
-                            ))
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            });
-            for (credential, reading) in batch.iter().zip(read) {
-                accounts.push(self.account(credential, reading, generation, now));
+                })
+                .collect();
+            // A reader that panicked leaves its credential without a reading; joining here keeps
+            // the panic from reaching the scope.
+            for reader in readers {
+                let _ = reader.join();
             }
-        }
+        });
+        let accounts: Vec<_> = credentials
+            .iter()
+            .zip(readings)
+            .map(|(credential, reading)| {
+                let reading = reading.into_inner().ok().flatten().unwrap_or_else(|| {
+                    Err(ReadingError::Failed(
+                        "The credential's reading stopped unexpectedly.".into(),
+                    ))
+                });
+                self.account(credential, reading, generation, now)
+            })
+            .collect();
         if let Ok(mut last) = self.last_readings.lock() {
             // Credentials no longer listed lose their kept reading, as do older connections'.
             last.retain(|id, (kept, _)| {
