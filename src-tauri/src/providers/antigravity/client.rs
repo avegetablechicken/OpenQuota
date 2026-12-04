@@ -83,9 +83,12 @@ impl CloudUserAgent {
     }
 }
 
-/// Antigravity's own agent, `antigravity/<version> <os>/<arch>` with Go's system names. Cloud Code
-/// uses the desktop client for plan discovery; quota requests use the CLI client below.
-fn antigravity_user_agent() -> String {
+/// The Antigravity CLI version and changelist the quota requests present.
+const AGY_CLIENT_VERSION: &str = "1.5.12";
+const AGY_CLIENT_CHANGELIST: &str = "1024904911";
+
+/// The operating system and architecture under Go's names, as both clients report them.
+fn go_os_arch() -> (&'static str, &'static str) {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
         other => other,
@@ -96,22 +99,23 @@ fn antigravity_user_agent() -> String {
         "x86" => "386",
         other => other,
     };
+    (os, arch)
+}
+
+/// Antigravity's own agent, `antigravity/<version> <os>/<arch>` with Go's system names. Cloud Code
+/// uses the desktop client for plan discovery; quota requests use the CLI client below.
+fn antigravity_user_agent() -> String {
+    let (os, arch) = go_os_arch();
     format!("antigravity/{ANTIGRAVITY_CLIENT_VERSION} {os}/{arch}")
 }
 
 /// Cloud Code exposes Gemini quota pools to the versioned CLI client.
 fn agy_user_agent() -> String {
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    };
-    let arch = match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        "x86_64" => "amd64",
-        "x86" => "386",
-        other => other,
-    };
-    format!("antigravity/cli/1.5.12 (aidev_client; os_type={os}; arch={arch}; cl=1024904911; auth_method=consumer)")
+    let (os, arch) = go_os_arch();
+    format!(
+        "antigravity/cli/{AGY_CLIENT_VERSION} (aidev_client; os_type={os}; arch={arch}; \
+         cl={AGY_CLIENT_CHANGELIST}; auth_method=consumer)"
+    )
 }
 
 // Provider errors are logged. Keep only the reason and numeric reference, never the raw body.
@@ -357,6 +361,17 @@ mod tests {
         antigravity_user_agent, AntigravityClient, CloudOutcome, CloudUserAgent, RefreshOutcome,
     };
     use crate::providers::test_http;
+
+    #[test]
+    fn the_cli_agent_names_its_version_and_go_system() {
+        let (os, arch) = super::go_os_arch();
+        assert_eq!(
+            super::agy_user_agent(),
+            format!(
+                "antigravity/cli/1.5.12 (aidev_client; os_type={os}; arch={arch}; cl=1024904911; auth_method=consumer)"
+            )
+        );
+    }
 
     #[test]
     fn antigravity_agent_names_a_versioned_client_on_this_system() {
