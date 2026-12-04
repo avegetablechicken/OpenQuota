@@ -24,6 +24,7 @@ pub mod upstream_accounts;
 pub mod zai;
 
 pub use detection::{detect_local_credentials, CredentialProbeResults, CredentialProbeStatus};
+pub(crate) use local_usage::gemini_cli::gemini_directory;
 pub use local_usage::log_usage::ScannedUsage;
 pub use registry::ProviderRegistry;
 

@@ -3,7 +3,7 @@ use std::{fs, path::Path};
 use chrono::{TimeZone, Utc};
 use tempfile::tempdir;
 
-use super::{parse_chat_file, scan_tmp_directories_into, tmp_directories};
+use super::{gemini_directory, parse_chat_file, scan_tmp_directories_into, tmp_directories};
 use crate::{
     pricing::test_bundled_pricing, providers::local_usage::card_usage::DailyUsageAccumulator,
     storage::Storage,
@@ -827,4 +827,31 @@ mod characterization {
   "unknownModels": []
 }
 "#;
+}
+
+#[test]
+fn gemini_cli_home_names_the_home_that_holds_gemini() {
+    let home = tempdir().unwrap();
+    assert_eq!(
+        gemini_directory(None, home.path()),
+        home.path().join(".gemini")
+    );
+
+    let configured = tempdir().unwrap();
+    let root = configured.path().to_str().unwrap();
+    assert_eq!(
+        gemini_directory(Some(root), home.path()),
+        configured.path().join(".gemini")
+    );
+
+    fs::create_dir_all(configured.path().join("antigravity-cli")).unwrap();
+    assert_eq!(
+        gemini_directory(Some(&format!(" ,{root}")), home.path()),
+        configured.path()
+    );
+
+    assert_eq!(
+        gemini_directory(Some("~/gem"), home.path()),
+        home.path().join("gem").join(".gemini")
+    );
 }

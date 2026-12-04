@@ -467,6 +467,26 @@ fn home_directory() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Gemini CLI reads `GEMINI_CLI_HOME` as the home directory that holds `.gemini`, like the local
+/// usage scanner does; a root that already is a `.gemini` directory is used as it is.
+pub(crate) fn gemini_directory(configured_home: Option<&str>, home: &Path) -> PathBuf {
+    let Some(root) = configured_home.and_then(|value| {
+        value
+            .split(',')
+            .map(str::trim)
+            .find(|entry| !entry.is_empty())
+    }) else {
+        return home.join(".gemini");
+    };
+    let root = expand_home(root, home);
+    let nested = root.join(".gemini");
+    if !nested.is_dir() && root.join("antigravity-cli").is_dir() {
+        root
+    } else {
+        nested
+    }
+}
+
 fn expand_home(value: &str, home: &Path) -> PathBuf {
     if value == "~" {
         return home.to_path_buf();

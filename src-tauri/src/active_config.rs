@@ -141,9 +141,10 @@ pub fn detect_system_routes() -> ActiveUpstreamRoutes {
     let claude_dir = crate::provider_environment::value("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".claude"));
-    let gemini_dir = crate::provider_environment::value("GEMINI_CLI_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".gemini"));
+    let gemini_dir = crate::providers::gemini_directory(
+        crate::provider_environment::value("GEMINI_CLI_HOME").as_deref(),
+        &home,
+    );
     let grok_dir = crate::provider_environment::value("GROK_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".grok"));
