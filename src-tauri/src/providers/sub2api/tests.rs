@@ -2465,6 +2465,26 @@ fn configured_sub2api_exposes_dashboard_link_from_its_base_url() {
         )])
     );
 
+    // A gateway Base URL links to the dashboard at the server root.
+    for base_url in [
+        "https://sub2api.example.com/v1",
+        "https://sub2api.example.com/antigravity/v1/",
+    ] {
+        reloaded
+            .set_configuration_marker(Some(&admin_config(
+                base_url.into(),
+                super::Sub2ApiUpstream::Codex,
+            )))
+            .unwrap();
+        assert_eq!(
+            reloaded.dynamic_links(),
+            Some(vec![crate::models::ProviderLink::new(
+                "Dashboard",
+                "https://sub2api.example.com"
+            )])
+        );
+    }
+
     reloaded.set_configuration_marker(None).unwrap();
     assert_eq!(reloaded.dynamic_links(), Some(Vec::new()));
 }

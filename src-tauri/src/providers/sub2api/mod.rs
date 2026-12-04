@@ -587,6 +587,19 @@ fn offer_earliest_reset_only(value_metrics: &mut [crate::models::ValueMetric]) {
     }
 }
 
+/// The web dashboard lives at the server root; a gateway Base URL may still end in the path the
+/// CLI calls (`/v1`, or `/antigravity` for Antigravity).
+fn dashboard_root(base_url: &str) -> &str {
+    let mut root = base_url.trim_end_matches('/');
+    for suffix in ["/v1", "/antigravity"] {
+        root = root
+            .strip_suffix(suffix)
+            .unwrap_or(root)
+            .trim_end_matches('/');
+    }
+    root
+}
+
 impl UsageProvider for Sub2ApiProvider {
     fn definition(&self) -> ProviderDefinition {
         definition_for(&self.provider_id, &self.display_name)
@@ -660,7 +673,9 @@ impl UsageProvider for Sub2ApiProvider {
     fn dynamic_links(&self) -> Option<Vec<ProviderLink>> {
         let links = self
             .unofficial_route()
-            .and_then(|route| ProviderLink::new("Dashboard", &route.base_url).visible())
+            .and_then(|route| {
+                ProviderLink::new("Dashboard", dashboard_root(&route.base_url)).visible()
+            })
             .into_iter()
             .collect();
         Some(links)
