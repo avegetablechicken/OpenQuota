@@ -77,11 +77,6 @@ pub struct ActiveConfigResolution {
 /// Only providers belonging to the four upstreams that have official/unofficial variants
 /// (`codex`, `claude`, `antigravity`, `grok`, plus `sub2api` and `cliproxyapi` slots) are
 /// evaluated; all other providers remain unaffected.
-pub fn resolve_active_config(registry: &ProviderRegistry) -> ActiveConfigResolution {
-    let routes = detect_system_routes();
-    resolve_active_config_for_routes(registry, &routes)
-}
-
 pub fn resolve_active_config_for_routes(
     registry: &ProviderRegistry,
     routes: &ActiveUpstreamRoutes,

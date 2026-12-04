@@ -115,7 +115,13 @@ pub struct ProviderService {
     refresh_timeout: Duration,
     settings: Option<Arc<SettingsService>>,
     preview_revision: tokio::sync::watch::Sender<u64>,
+    /// The CLI routes read from their configuration files, reused for a few seconds: every
+    /// published state needs them, and a refresh publishes one per finished provider.
+    system_routes: Mutex<Option<(Instant, crate::active_config::ActiveUpstreamRoutes)>>,
 }
+
+/// How long CLI routes read from disk are reused before the files are read again.
+const SYSTEM_ROUTES_TTL: Duration = Duration::from_secs(5);
 
 impl ProviderService {
     #[cfg(test)]
@@ -205,6 +211,7 @@ impl ProviderService {
             refresh_timeout,
             settings,
             preview_revision: tokio::sync::watch::channel(0).0,
+            system_routes: Mutex::new(None),
         }
     }
 
@@ -228,13 +235,48 @@ impl ProviderService {
             .ok()
             .and_then(|value| value.to_owned());
         let refresh_interval_seconds = self.refresh_interval().as_secs();
-        let active_config = crate::active_config::resolve_active_config(&self.registry);
+        let active_config = self.active_config();
         UsageViewState {
             providers,
             inactive_provider_ids: active_config.inactive_provider_ids,
             active_provider_upstreams: active_config.active_provider_upstreams,
             last_full_refresh_at,
             refresh_interval_seconds,
+        }
+    }
+
+    /// Which cards strict active-configuration mode hides. Nothing is read while the mode is off.
+    fn active_config(&self) -> crate::active_config::ActiveConfigResolution {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| !settings.get().strict_active_configuration)
+        {
+            return Default::default();
+        }
+        let cached = self
+            .system_routes
+            .lock()
+            .ok()
+            .and_then(|cached| cached.clone())
+            .filter(|(read_at, _)| read_at.elapsed() < SYSTEM_ROUTES_TTL)
+            .map(|(_, routes)| routes);
+        let routes = cached.unwrap_or_else(|| {
+            let routes = crate::active_config::detect_system_routes();
+            if let Ok(mut cached) = self.system_routes.lock() {
+                *cached = Some((Instant::now(), routes.clone()));
+            }
+            routes
+        });
+        // Connections' routes live in memory and change on save, so they are always current.
+        crate::active_config::resolve_active_config_for_routes(&self.registry, &routes)
+    }
+
+    /// Reads the CLI routes again on the next published state, as when the panel opens after
+    /// the user may have switched a CLI's configuration.
+    pub fn forget_system_routes(&self) {
+        if let Ok(mut cached) = self.system_routes.lock() {
+            *cached = None;
         }
     }
 

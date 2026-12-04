@@ -460,14 +460,20 @@ pub(crate) fn show_linux_panel(
 fn show_panel(window: &WebviewWindow) -> tauri::Result<()> {
     window.show()?;
     let _ = window.emit("main-window-shown", ());
-    let app = window.app_handle();
+    let app = window.app_handle().clone();
     if let (Some(service), Some(settings)) = (
         app.try_state::<Arc<crate::service::ProviderService>>(),
         app.try_state::<Arc<crate::settings::SettingsService>>(),
     ) {
-        let state = service.state();
-        let _ = app.emit("usage-state", &state);
-        crate::tray_presentation::update(app, &state, &settings.get(), settings.registry());
+        let (service, settings) = (service.inner().clone(), settings.inner().clone());
+        // A CLI may have been switched to another configuration while the panel was closed.
+        // Reading it touches the disk, so the panel shows first.
+        tauri::async_runtime::spawn_blocking(move || {
+            service.forget_system_routes();
+            let state = service.state();
+            let _ = app.emit("usage-state", &state);
+            crate::tray_presentation::update(&app, &state, &settings.get(), settings.registry());
+        });
     }
     Ok(())
 }
