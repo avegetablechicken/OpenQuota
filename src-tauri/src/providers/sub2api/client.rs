@@ -288,18 +288,7 @@ impl Sub2ApiClient {
             .header("Accept", "application/json")
             .send()
             .map_err(|error| transport_error("upstream usage", &error))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(classify_status(status));
-        }
-        let envelope: Envelope<Value> = decode_response("upstream usage", response)?;
-        if envelope.code != 0 {
-            return Err(Sub2ApiError::InvalidResponse);
-        }
-        envelope
-            .data
-            .filter(Value::is_object)
-            .ok_or(Sub2ApiError::InvalidResponse)
+        object_data("upstream usage", response)
     }
 
     pub(super) fn claude_reset_credits(
@@ -323,18 +312,7 @@ impl Sub2ApiClient {
             .header("Accept", "application/json")
             .send()
             .map_err(|error| transport_error("claude reset credits", &error))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(classify_status(status));
-        }
-        let envelope: Envelope<Value> = decode_response("claude reset credits", response)?;
-        if envelope.code != 0 {
-            return Err(Sub2ApiError::InvalidResponse);
-        }
-        envelope
-            .data
-            .filter(Value::is_object)
-            .ok_or(Sub2ApiError::InvalidResponse)
+        object_data("claude reset credits", response)
     }
 
     /// Asks Sub2API to consume one of the Codex account's reset credits. Sub2API names no credit
@@ -407,18 +385,7 @@ impl Sub2ApiClient {
         let response = request
             .send()
             .map_err(|error| transport_error(stage, &error))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(classify_status(status));
-        }
-        let envelope: Envelope<Value> = decode_response(stage, response)?;
-        if envelope.code != 0 {
-            return Err(Sub2ApiError::InvalidResponse);
-        }
-        envelope
-            .data
-            .filter(Value::is_object)
-            .ok_or(Sub2ApiError::InvalidResponse)
+        object_data(stage, response)
     }
 
     pub(super) fn stats(&self, token: &str, account_id: i64) -> Result<AccountStats, Sub2ApiError> {
@@ -471,6 +438,23 @@ pub(super) fn normalize_base_url(value: &str) -> Result<Url, Sub2ApiError> {
     let path = path.strip_suffix("/api/v1").unwrap_or(path).to_owned();
     url.set_path(if path.is_empty() { "/" } else { &path });
     Ok(url)
+}
+
+/// The data object of a successful administrator answer. Which error comes back decides whether a
+/// reset claim is Failed or Uncertain, so every administrator call reads its answer here.
+fn object_data(stage: &str, response: reqwest::blocking::Response) -> Result<Value, Sub2ApiError> {
+    let status = response.status();
+    if !status.is_success() {
+        return Err(classify_status(status));
+    }
+    let envelope: Envelope<Value> = decode_response(stage, response)?;
+    if envelope.code != 0 {
+        return Err(Sub2ApiError::InvalidResponse);
+    }
+    envelope
+        .data
+        .filter(Value::is_object)
+        .ok_or(Sub2ApiError::InvalidResponse)
 }
 
 pub(super) fn classify_status(status: StatusCode) -> Sub2ApiError {
