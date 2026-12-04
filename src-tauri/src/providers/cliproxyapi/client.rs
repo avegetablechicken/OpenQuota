@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use reqwest::{blocking::Client, StatusCode, Url};
+use reqwest::{blocking::Client, StatusCode};
 use serde_json::{json, Value};
 use thiserror::Error;
 
@@ -73,24 +73,8 @@ impl From<CliProxyApiError> for ProviderError {
 /// The root of a CLIProxyAPI address, without a trailing slash: the server root that its
 /// management API and gateways sit under.
 pub(crate) fn server_root(value: &str) -> Result<String, CliProxyApiError> {
-    let mut url = Url::parse(value.trim()).map_err(|_| CliProxyApiError::InvalidAddress)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(CliProxyApiError::InvalidAddress);
-    }
-    url.set_query(None);
-    url.set_fragment(None);
-    let mut path = url.path().trim_end_matches('/').to_owned();
-    if let Some(stripped) = ADDRESS_SUFFIXES
-        .iter()
-        .find_map(|suffix| path.strip_suffix(suffix))
-    {
-        path = stripped.to_owned();
-    }
-    url.set_path(if path.is_empty() { "/" } else { &path });
+    let url = crate::providers::connections::server_url(value, ADDRESS_SUFFIXES)
+        .ok_or(CliProxyApiError::InvalidAddress)?;
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
@@ -206,14 +190,7 @@ impl ManagementClient {
             request = request.json(body);
         }
         let response = request.send().map_err(|error| {
-            let reason = if error.is_timeout() {
-                "timeout"
-            } else if error.is_connect() {
-                "connect"
-            } else {
-                "transport"
-            };
-            crate::app_warn!("http", "CLIProxyAPI {stage} request failed ({reason})");
+            crate::providers::connections::log_transport_failure("CLIProxyAPI", stage, &error);
             CliProxyApiError::ConnectionFailed
         })?;
         let status = response.status();

@@ -41,6 +41,43 @@ pub(crate) fn metric_template_for_track(
     }
 }
 
+/// A connection's server address cut back to its root: http(s) with a host and no credentials,
+/// without query or fragment, and without the first of `suffixes` its path ends in. None when it
+/// is not such an address.
+pub(crate) fn server_url(value: &str, suffixes: &[&str]) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(value.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    let path = url.path().trim_end_matches('/');
+    let path = suffixes
+        .iter()
+        .find_map(|suffix| path.strip_suffix(suffix))
+        .unwrap_or(path)
+        .to_owned();
+    url.set_path(if path.is_empty() { "/" } else { &path });
+    Some(url)
+}
+
+/// Logs why a connection's request got no answer. Never the error's text, which can carry the
+/// address and its credentials.
+pub(crate) fn log_transport_failure(connection: &str, stage: &str, error: &reqwest::Error) {
+    let reason = if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else {
+        "transport"
+    };
+    crate::app_warn!("http", "{connection} {stage} request failed ({reason})");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

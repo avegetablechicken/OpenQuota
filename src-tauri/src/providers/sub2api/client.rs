@@ -424,20 +424,8 @@ impl Sub2ApiClient {
 }
 
 pub(super) fn normalize_base_url(value: &str) -> Result<Url, Sub2ApiError> {
-    let mut url = Url::parse(value.trim()).map_err(|_| Sub2ApiError::InvalidConfig)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(Sub2ApiError::InvalidConfig);
-    }
-    url.set_query(None);
-    url.set_fragment(None);
-    let path = url.path().trim_end_matches('/');
-    let path = path.strip_suffix("/api/v1").unwrap_or(path).to_owned();
-    url.set_path(if path.is_empty() { "/" } else { &path });
-    Ok(url)
+    crate::providers::connections::server_url(value, &["/api/v1"])
+        .ok_or(Sub2ApiError::InvalidConfig)
 }
 
 /// The data object of a successful administrator answer. Which error comes back decides whether a
@@ -467,14 +455,7 @@ pub(super) fn classify_status(status: StatusCode) -> Sub2ApiError {
 }
 
 pub(super) fn transport_error(stage: &str, error: &reqwest::Error) -> Sub2ApiError {
-    let reason = if error.is_timeout() {
-        "timeout"
-    } else if error.is_connect() {
-        "connect"
-    } else {
-        "transport"
-    };
-    crate::app_warn!("http", "Sub2API {stage} request failed ({reason})");
+    crate::providers::connections::log_transport_failure("Sub2API", stage, error);
     Sub2ApiError::ConnectionFailed
 }
 
