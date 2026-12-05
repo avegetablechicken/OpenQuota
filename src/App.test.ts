@@ -363,6 +363,15 @@ describe('OpenQuota dashboard', () => {
       expect(container.querySelectorAll('[data-provider-id="codex"] .provider-card')).toHaveLength(
         1,
       );
+      // Several accounts pinch the card in between them; a single account leaves it plain.
+      expect(container.querySelector('[data-provider-id="codex"] .provider-card')).toHaveClass(
+        count > 1 ? 'provider-card--notched' : 'provider-card',
+      );
+      if (count === 1) {
+        expect(
+          container.querySelector('[data-provider-id="codex"] .provider-card--notched'),
+        ).not.toBeInTheDocument();
+      }
       expect(screen.queryAllByRole('heading', { name: 'Same name', level: 2 })).toHaveLength(
         count > 1 ? count : 0,
       );
@@ -380,9 +389,13 @@ describe('OpenQuota dashboard', () => {
             within(card).getByRole('heading', { name: 'Same name', level: 2 }),
           ).toBeInTheDocument();
           expect(card.querySelector('.upstream-account-header .plan')).toHaveTextContent('Plus');
-          // Each account is a short block: quotas on two lines, its toggle beside its name.
+          // Each account is a short block: quotas on two lines, then the same arrow as a
+          // single card.
+          expect(card).toHaveClass('upstream-account--compact');
           expect(card.querySelector('.quota-line')).toBeInTheDocument();
-          expect(card.querySelector('.demand-divider')).not.toBeInTheDocument();
+          expect(within(card).getByRole('button', { name: 'Show more' })).toHaveClass(
+            'demand-divider',
+          );
         } else {
           expect(card.querySelector('.quota-line')).not.toBeInTheDocument();
         }
@@ -390,6 +403,26 @@ describe('OpenQuota dashboard', () => {
           'aria-valuenow',
           String(10 + index),
         );
+      }
+      if (count > 1) {
+        // The card's links open under the last account's arrow: one arrow per account,
+        // none of the card's own after them.
+        const provider = container.querySelector<HTMLElement>('[data-provider-id="codex"]')!;
+        expect(provider.querySelectorAll('.demand-divider')).toHaveLength(count);
+        const first = container.querySelector<HTMLElement>('[data-account-id="1"]')!;
+        await fireEvent.click(within(first).getByRole('button', { name: 'Show more' }));
+        expect(
+          within(provider).queryByRole('button', { name: 'Status, opens in browser' }),
+        ).not.toBeInTheDocument();
+        const last = container.querySelector<HTMLElement>(`[data-account-id="${count}"]`)!;
+        await fireEvent.click(within(last).getByRole('button', { name: 'Show more' }));
+        await fireEvent.click(
+          within(last).getByRole('button', { name: 'Status, opens in browser' }),
+        );
+        expect(mocks.invoke).toHaveBeenCalledWith('open_provider_link', {
+          providerId: 'codex',
+          linkIndex: 0,
+        });
       }
     }
   });

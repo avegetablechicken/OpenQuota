@@ -41,6 +41,7 @@
     showSub2ApiMetric,
   } from './sub2ApiUpstreams';
   import { popupMenu, type NativeMenuEntry } from './nativeMenu';
+  import { accountNotches } from './accountNotches';
   import {
     availableUsageScopes,
     shouldShowProviderForMode,
@@ -878,6 +879,13 @@
     animate:flip={reorderFlip(reducedMotion || demandMorphing)}
   >
     {#if visible}
+      <!-- The card's shared links open under its last account's arrow when it has one,
+           so the card never ends in two arrows; otherwise they keep their own. -->
+      {@const lastAccount = rows.at(-1)}
+      {@const linksInLastAccount =
+        cardLinks !== null &&
+        lastAccount !== undefined &&
+        lastAccount.demandRows.some((row) => row.visible)}
       <div class="provider-morph-slot" transition:verticalSlide={springMotion(reducedMotion)}>
         <section
           class="provider-section"
@@ -963,8 +971,10 @@
           </header>
           <section
             class="provider-card"
+            class:provider-card--notched={multiAccount}
             aria-label={`${displayName} usage`}
             aria-busy={refreshing ? 'true' : undefined}
+            use:accountNotches={'.upstream-account--compact'}
           >
             {#each parts as { provider, state, error, displayName, rows, upstream } (provider.id)}
               {@const tokensOnly = isSub2ApiSubscription(state?.snapshot)}
@@ -997,7 +1007,9 @@
               {/if}
               {#each rows as { snapshot, accountId, upstreamAccountName, alwaysRows, demandRows, hasDemandSection, links, key, expanded } (key)}
                 {@const compact = Boolean(accountId) && (upstream !== undefined || rows.length > 1)}
-                {@const rowLinks = multiAccount ? [] : links}
+                {@const ownsCardLinks = linksInLastAccount && key === lastAccount?.key}
+                {@const rowLinks = !multiAccount ? links : ownsCardLinks ? cardLinks!.links : []}
+                {@const rowLinksProvider = ownsCardLinks ? cardLinks!.providerId : provider.id}
                 {@const rowHasDemandSection = multiAccount
                   ? demandRows.some((row) => row.visible)
                   : hasDemandSection}
@@ -1026,21 +1038,6 @@
                         {upstreamAccountName}
                       </h2>
                       {#if snapshot.plan}<span class="plan">{snapshot.plan}</span>{/if}
-                      {#if rowHasDemandSection}
-                        <button
-                          class="upstream-account-toggle"
-                          type="button"
-                          aria-expanded={expanded}
-                          aria-label={expanded ? 'Show less' : 'Show more'}
-                          onclick={() => toggleDemandMetrics(provider, key, accountId)}
-                        >
-                          <Icon
-                            name={expanded ? 'chevron-up' : 'chevron-down'}
-                            size={10}
-                            strokeWidth={2.2}
-                          />
-                        </button>
-                      {/if}
                     </div>
                   {/if}
                   {#each snapshot.notices as notice (notice.id)}
@@ -1122,23 +1119,21 @@
                   {/each}
                   {#if rowHasDemandSection}
                     <div class="demand-section-slot" transition:slide={springMotion(reducedMotion)}>
-                      {#if !compact}
-                        <button
-                          class="demand-divider"
-                          data-reorder-group={`dashboard-metrics:${key}`}
-                          data-reorder-id="section:onDemand"
-                          type="button"
-                          aria-expanded={expanded}
-                          aria-label={expanded ? 'Show less' : 'Show more'}
-                          onclick={() => toggleDemandMetrics(provider, key, accountId)}
-                        >
-                          <Icon
-                            name={expanded ? 'chevron-up' : 'chevron-down'}
-                            size={10}
-                            strokeWidth={2.2}
-                          />
-                        </button>
-                      {/if}
+                      <button
+                        class="demand-divider"
+                        data-reorder-group={`dashboard-metrics:${key}`}
+                        data-reorder-id="section:onDemand"
+                        type="button"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? 'Show less' : 'Show more'}
+                        onclick={() => toggleDemandMetrics(provider, key, accountId)}
+                      >
+                        <Icon
+                          name={expanded ? 'chevron-up' : 'chevron-down'}
+                          size={10}
+                          strokeWidth={2.2}
+                        />
+                      </button>
                       {#if expanded}
                         <div class="demand-metrics" transition:slide={springMotion(reducedMotion)}>
                           {#each demandRows as row (row.key)}
@@ -1222,7 +1217,8 @@
                           {#if rowLinks.length > 0}
                             <ProviderLinks
                               links={rowLinks}
-                              onOpen={(linkIndex) => onOpenProviderLink(provider.id, linkIndex)}
+                              onOpen={(linkIndex) =>
+                                onOpenProviderLink(rowLinksProvider, linkIndex)}
                             />
                           {/if}
                         </div>
@@ -1232,7 +1228,7 @@
                 </section>
               {/each}
             {/each}
-            {#if cardLinks}
+            {#if cardLinks && !linksInLastAccount}
               <ProviderLinksExpander
                 providerId={cardLinks.providerId}
                 links={cardLinks.links}
@@ -1282,26 +1278,41 @@
       white-space: nowrap;
     }
 
-    /* Several accounts share one card: each is a short block under its own name. */
+    /* Several accounts share one card: each is a short block under its own name,
+       ending in the same arrow as a single card. */
     .upstream-account--compact {
-      position: relative;
-      padding: 6px 0 4px;
+      padding-top: 6px;
     }
 
-    /* Room on both sides of the line, so each account reads as its own block. */
+    /* Room under an account that does not end in an arrow. */
+    .upstream-account--compact:not(:has(> .demand-section-slot)) {
+      padding-bottom: 4px;
+    }
+
     .upstream-account--compact ~ .upstream-account--compact {
-      margin-top: 9px;
-      padding-top: 12px;
+      margin-top: 8px;
     }
 
-    .upstream-account--compact ~ .upstream-account--compact::before {
+    /* The card stays one surface, pinched in on both sides where one account meets the
+       next (see accountNotches). The surface moves to a layer under the content, so the
+       notches cut only the surface, never what sits on it. */
+    .provider-card.provider-card--notched {
+      position: relative;
+      isolation: isolate;
+      background: none;
+    }
+
+    .provider-card--notched::before {
       position: absolute;
-      top: 0;
-      right: 14px;
-      left: 14px;
-      height: 1px;
-      background: var(--separator);
+      z-index: -1;
+      inset: 0;
+      border-radius: inherit;
+      background: var(--card);
       content: '';
+      -webkit-mask: var(--account-notches, none);
+      mask: var(--account-notches, none);
+      -webkit-mask-composite: source-in;
+      mask-composite: intersect;
     }
 
     .upstream-account-header {
@@ -1341,28 +1352,6 @@
       font-size: 10px;
       font-weight: 600;
       line-height: 12px;
-    }
-
-    .upstream-account-toggle {
-      display: grid;
-      width: 20px;
-      height: 20px;
-      flex: none;
-      /* The chevron, not its hover area, lines up with the readings below. */
-      margin-right: -5px;
-      padding: 0;
-      border: 0;
-      border-radius: 6px;
-      color: var(--secondary);
-      background: none;
-      cursor: pointer;
-      place-items: center;
-    }
-
-    .upstream-account-toggle:hover,
-    .upstream-account-toggle:focus-visible {
-      color: var(--text);
-      background: var(--button-hover);
     }
 
     /* Other metrics of an account speak at the same size as its quotas. */
