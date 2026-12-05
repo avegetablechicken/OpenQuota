@@ -34,11 +34,12 @@ function snapshot(providerId: string): ProviderSnapshot {
   };
 }
 
-function renderDashboard(
+function buildDashboardProps(
   strictActiveConfiguration: boolean | undefined,
   inactiveProviderIds: string[],
   activeProviderUpstreams: Record<string, string> = {},
   disabledProviderIds: string[] = [],
+  reducedMotion = true,
 ) {
   const catalog = new ProviderCatalogIndex({
     ...providerCatalog,
@@ -102,14 +103,14 @@ function renderDashboard(
     ).map((provider) => ({ ...provider, enabled: !disabledProviderIds.includes(provider.id) })),
   };
 
-  render(Dashboard, {
+  return {
     viewState: {
       inactiveProviderIds,
       activeProviderUpstreams,
       providers: {
         codex: {
           snapshot: snapshot('codex'),
-          source: 'live',
+          source: 'live' as const,
           refreshing: false,
           stale: false,
           error: null,
@@ -118,7 +119,7 @@ function renderDashboard(
         },
         sub2api: {
           snapshot: snapshot('sub2api'),
-          source: 'live',
+          source: 'live' as const,
           refreshing: false,
           stale: false,
           error: null,
@@ -127,7 +128,7 @@ function renderDashboard(
         },
         claude: {
           snapshot: snapshot('claude'),
-          source: 'live',
+          source: 'live' as const,
           refreshing: false,
           stale: false,
           error: null,
@@ -153,14 +154,31 @@ function renderDashboard(
     onRefresh: vi.fn(),
     onOpenProviderLink: vi.fn(),
     onContentMorph: vi.fn(),
-    reducedMotion: true,
+    reducedMotion,
     updateStatus: null,
     installingUpdate: false,
     updateProgress: null,
     updateError: null,
     onInstallUpdate: vi.fn(),
     onOpenUpdatePage: vi.fn(),
-  });
+  };
+}
+
+function renderDashboard(
+  strictActiveConfiguration: boolean | undefined,
+  inactiveProviderIds: string[],
+  activeProviderUpstreams: Record<string, string> = {},
+  disabledProviderIds: string[] = [],
+) {
+  return render(
+    Dashboard,
+    buildDashboardProps(
+      strictActiveConfiguration,
+      inactiveProviderIds,
+      activeProviderUpstreams,
+      disabledProviderIds,
+    ),
+  );
 }
 
 it('hides inactive providers and places active unofficial cards in their official provider slot', () => {
@@ -211,4 +229,94 @@ it('exposes the strict active configuration toggle in SettingsScreen enabled by 
   expect(onChange).toHaveBeenCalledWith(
     expect.objectContaining({ strictActiveConfiguration: false }),
   );
+});
+
+it('slides hidden cards in place without flip-animating across different cards when toggling strict active configuration', async () => {
+  const props = buildDashboardProps(true, ['codex'], { sub2api: 'codex' }, [], false);
+  const { rerender, container } = render(Dashboard, props);
+
+  const shells = () => [...container.querySelectorAll<HTMLElement>('.provider-reorder-shell')];
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement) {
+      const index = shells().indexOf(this);
+      const top = index >= 0 ? index * 120 : 0;
+      return new DOMRect(0, top, 300, 100);
+    });
+  const animatedElements: Element[] = [];
+  const originalAnimate = Element.prototype.animate;
+  const animateSpy = vi.spyOn(Element.prototype, 'animate').mockImplementation(function (
+    this: Element,
+    ...args
+  ) {
+    animatedElements.push(this);
+    return originalAnimate.apply(this, args);
+  });
+
+  try {
+    await rerender({
+      ...props,
+      settings: { ...props.settings, strictActiveConfiguration: false },
+    });
+
+    expect(screen.getAllByRole('heading', { level: 1 }).map((el) => el.textContent)).toEqual([
+      'Codex',
+      'Claude',
+      'Sub2API',
+    ]);
+    expect(animatedElements.some((el) => el.classList.contains('provider-morph-slot'))).toBe(true);
+    expect(animatedElements.some((el) => el.classList.contains('provider-reorder-shell'))).toBe(
+      false,
+    );
+
+    animatedElements.length = 0;
+
+    await rerender({
+      ...props,
+      settings: { ...props.settings, strictActiveConfiguration: true },
+    });
+
+    expect(animatedElements.some((el) => el.classList.contains('provider-morph-slot'))).toBe(true);
+    expect(animatedElements.some((el) => el.classList.contains('provider-reorder-shell'))).toBe(
+      false,
+    );
+  } finally {
+    rectSpy.mockRestore();
+    animateSpy.mockRestore();
+  }
+});
+
+it('still flip-animates cards when the user explicitly reorders them', async () => {
+  const props = buildDashboardProps(false, [], {}, [], false);
+  const rerenderRef: { current?: (nextProps: typeof props) => Promise<void> } = {};
+  props.onCustomizationChange = vi.fn((next: AppSettings) => {
+    void rerenderRef.current?.({ ...props, settings: next });
+  });
+  const { rerender, container } = render(Dashboard, props);
+  rerenderRef.current = rerender;
+
+  const shells = () => [...container.querySelectorAll<HTMLElement>('.provider-reorder-shell')];
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement) {
+      const index = shells().indexOf(this);
+      const top = index >= 0 ? index * 120 : 0;
+      return new DOMRect(0, top, 300, 100);
+    });
+  const animateSpy = vi.spyOn(Element.prototype, 'animate');
+
+  try {
+    const moveCodex = screen.getByRole('button', { name: 'Move Codex' });
+    await fireEvent.keyDown(moveCodex, { key: 'ArrowDown', altKey: true });
+
+    expect(screen.getAllByRole('heading', { level: 1 }).map((el) => el.textContent)).toEqual([
+      'Claude',
+      'Codex',
+      'Sub2API',
+    ]);
+    expect(animateSpy).toHaveBeenCalled();
+  } finally {
+    rectSpy.mockRestore();
+    animateSpy.mockRestore();
+  }
 });

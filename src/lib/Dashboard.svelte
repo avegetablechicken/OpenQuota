@@ -288,6 +288,8 @@
   const accountExpansion = new SvelteMap<string, boolean>();
   const cardLinksExpansion = new SvelteMap<string, boolean>();
   let demandMorphing = $state(false);
+  let providerReordering = $state(false);
+  let providerReorderActive = false;
   let usageViewMode = $state<UsageViewMode>('all');
   let demandMorphTimer: ReturnType<typeof setTimeout> | undefined;
   const strictActiveConfiguration = $derived(settings.strictActiveConfiguration ?? true);
@@ -300,25 +302,35 @@
     );
     return official && enabled ? official : providerId;
   }
-  const enabledProviders = $derived.by(() => {
+  const dashboardProviders = $derived.by(() => {
     const indexed = settings.providers
-      .map((provider, index) => ({ provider, index }))
-      .filter(({ provider }) => isDashboardCard(provider, settings, viewState, catalog));
-    if (!strictActiveConfiguration) return indexed.map(({ provider }) => provider);
+      .map((provider, index) => ({
+        provider,
+        index,
+        active: isDashboardCard(provider, settings, viewState, catalog),
+      }))
+      .filter(({ provider }) =>
+        isDashboardCard(provider, { strictActiveConfiguration: false }, viewState, catalog),
+      );
+    if (!strictActiveConfiguration) return indexed;
     const officialOrder = new Map(
       settings.providers.map((provider, index) => [provider.id, index]),
     );
-    return indexed
-      .sort((left, right) => {
-        const leftAnchor = officialOrder.get(strictOrderAnchorId(left.provider.id)) ?? left.index;
-        const rightAnchor =
-          officialOrder.get(strictOrderAnchorId(right.provider.id)) ?? right.index;
-        return leftAnchor - rightAnchor || left.index - right.index;
-      })
-      .map(({ provider }) => provider);
+    return indexed.sort((left, right) => {
+      const leftAnchor = left.active
+        ? (officialOrder.get(strictOrderAnchorId(left.provider.id)) ?? left.index)
+        : left.index;
+      const rightAnchor = right.active
+        ? (officialOrder.get(strictOrderAnchorId(right.provider.id)) ?? right.index)
+        : right.index;
+      return leftAnchor - rightAnchor || left.index - right.index;
+    });
   });
+  const enabledProviders = $derived(
+    dashboardProviders.filter(({ active }) => active).map(({ provider }) => provider),
+  );
   const providerParts = $derived(
-    enabledProviders.flatMap((provider) => {
+    dashboardProviders.flatMap(({ provider, active }) => {
       const state = viewState.providers[provider.id];
       const snapshot = state?.snapshot ?? emptyProviderSnapshot(provider.id);
       const allRows = snapshot.accounts?.map((account) => ({
@@ -409,12 +421,13 @@
       return [
         {
           provider,
+          active,
           state,
           error,
           warnings: [...new Set(rows.flatMap((row) => row.warnings))],
           displayName: providerDisplayName(provider.id),
           rows,
-          visible: rows.length > 0,
+          visible: active && rows.length > 0,
         },
       ];
     }),
@@ -422,7 +435,15 @@
   type ProviderPart = (typeof providerParts)[number];
   /** One card per provider, except a CLIProxyAPI server: its upstreams share one card. */
   const dashboardSlots = $derived.by(() => {
+    const activeServerKeys = new Set(
+      providerParts.flatMap((part) => {
+        if (!part.active) return [];
+        const card = parseCliProxyApiId(part.provider.id);
+        return card ? [cliProxyApiServerScreen(card.server)] : [];
+      }),
+    );
     const groups: Array<{ key: string; server: number | null; parts: ProviderPart[] }> = [];
+    const deferredParts: Array<{ key: string; part: ProviderPart }> = [];
     for (const part of providerParts) {
       const card = parseCliProxyApiId(part.provider.id);
       if (!card) {
@@ -432,7 +453,11 @@
       const key = cliProxyApiServerScreen(card.server);
       const group = groups.find((item) => item.key === key);
       if (group) group.parts.push(part);
+      else if (!part.active && activeServerKeys.has(key)) deferredParts.push({ key, part });
       else groups.push({ key, server: card.server, parts: [part] });
+    }
+    for (const { key, part } of deferredParts) {
+      groups.find((item) => item.key === key)?.parts.push(part);
     }
     return groups.map(({ key, server, parts }) => {
       const [first] = parts;
@@ -460,15 +485,17 @@
           .map((part) => ({
             ...part,
             upstream,
-            error: part.error && `${cliProxyApiUpstreamLabel(upstream)}: ${part.error}`,
-            rows: part.rows.filter((row) => row.accountId !== undefined),
+            error:
+              part.active && part.error
+                ? `${cliProxyApiUpstreamLabel(upstream)}: ${part.error}`
+                : null,
+            rows: part.active ? part.rows.filter((row) => row.accountId !== undefined) : [],
           })),
       );
-      const errors = upstreamParts.flatMap((part) => (part.error ? [part.error] : []));
-      const staleState = upstreamParts.find((part) => part.state?.stale && part.state.snapshot);
-      const linkedPart = upstreamParts.find(
-        (part) => linksForProvider(part.provider.id).length > 0,
-      );
+      const activeParts = upstreamParts.filter((part) => part.active);
+      const errors = activeParts.flatMap((part) => (part.error ? [part.error] : []));
+      const staleState = activeParts.find((part) => part.state?.stale && part.state.snapshot);
+      const linkedPart = activeParts.find((part) => linksForProvider(part.provider.id).length > 0);
       const cardLinks = linkedPart
         ? { providerId: linkedPart.provider.id, links: linksForProvider(linkedPart.provider.id) }
         : null;
@@ -479,14 +506,14 @@
         provider: first.provider,
         state: first.state,
         error: errors.length > 0 ? errors.join('\n') : null,
-        warnings: [...new Set(upstreamParts.flatMap((part) => part.warnings))],
+        warnings: [...new Set(activeParts.flatMap((part) => part.warnings))],
         displayName: cliProxyApiServerName(server, settings.providerNames),
         rows: upstreamParts.flatMap((part) => part.rows),
         parts: upstreamParts,
         multiAccount: true,
         cardLinks,
-        visible: upstreamParts.some((part) => part.rows.length > 0 || part.error),
-        refreshing: upstreamParts.some((part) => part.state?.refreshing),
+        visible: activeParts.some((part) => part.rows.length > 0 || part.error),
+        refreshing: activeParts.some((part) => part.state?.refreshing),
         stale: staleState?.state?.snapshot ?? null,
       };
     });
@@ -538,6 +565,18 @@
     cardLinksExpansion.set(key, !(cardLinksExpansion.get(key) ?? defaultExpanded));
   }
   onDestroy(() => window.clearTimeout(demandMorphTimer));
+  function startProviderReorder() {
+    providerReorderActive = true;
+    providerReordering = true;
+    onReorderStart();
+  }
+  function endProviderReorder(moved: boolean, cancelled?: boolean) {
+    providerReorderActive = false;
+    onReorderEnd(moved, cancelled);
+    void tick().then(() => {
+      if (!providerReorderActive) providerReordering = false;
+    });
+  }
   function reorderProvider(draggedKey: string, targetKey: string) {
     if (draggedKey === targetKey) return;
     const ids = (key: string) => {
@@ -547,6 +586,7 @@
         const anchors = [
           ...new Set(
             slot.parts
+              .filter((part) => part.active)
               .map((part) => strictOrderAnchorId(part.provider.id))
               .filter((id) =>
                 settings.providers.some((provider) => provider.id === id && provider.enabled),
@@ -876,7 +916,7 @@
     class="provider-reorder-shell"
     class:provider-reorder-shell--visible={visible}
     class:provider-reorder-shell--content-morph={demandMorphing}
-    animate:flip={reorderFlip(reducedMotion || demandMorphing)}
+    animate:flip={reorderFlip(reducedMotion || demandMorphing || !providerReordering)}
   >
     {#if visible}
       <!-- The card's shared links open under its last account's arrow when it has one,
@@ -902,8 +942,8 @@
             gripOnly: true,
             touchGripOnly: true,
             onReorder: (targetId) => reorderProvider(slotKey, targetId),
-            onStart: onReorderStart,
-            onEnd: onReorderEnd,
+            onStart: startProviderReorder,
+            onEnd: endProviderReorder,
           }}
           oncontextmenu={(event) =>
             server === null
