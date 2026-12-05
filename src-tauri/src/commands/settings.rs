@@ -263,12 +263,13 @@ async fn save_app_settings_inner(
     if previous.update_frequency != updated.update_frequency {
         service.refresh_frequency_changed();
     }
-    tray_presentation::update(
-        &app,
-        &service.state(),
-        &updated,
-        settings_service.registry(),
-    );
+    let state = service.state();
+    tray_presentation::update(&app, &state, &updated, settings_service.registry());
+    if previous.strict_active_configuration != updated.strict_active_configuration {
+        // A state names the cards strict mode hides only while the mode is on, so the
+        // panel needs a fresh one whenever the mode turns on or off.
+        let _ = app.emit("usage-state", &state);
+    }
     crate::tray::update_tray_menu(&app, &updated);
     let _ = app.emit(
         "settings-state",
