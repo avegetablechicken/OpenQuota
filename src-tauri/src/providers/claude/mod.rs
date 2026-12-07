@@ -1039,6 +1039,7 @@ mod tests {
                         serde_json::json!({"five_hour":{"utilization":13}}),
                         "/usage?cedar_ember=1",
                     ),
+                    (429, serde_json::Value::Null, "/usage?cedar_ember=1"),
                     (200, mismatched.clone(), "/api/oauth/profile"),
                 ] {
                     let (mut stream, _) = listener.accept().unwrap();
@@ -1135,11 +1136,10 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             for (status, body, path) in [
-                // 1. Primary UA succeeds with active reset credits.
+                // 1. Legacy UA returns active reset credits directly.
                 (200, initial_usage, "/usage?cedar_ember=1"),
                 (200, matching.clone(), "/api/oauth/profile"),
-                // 2. Primary UA hits 429, fallback returns `surface` ineligibility -> retain & verify.
-                (429, serde_json::Value::Null, "/usage?cedar_ember=1"),
+                // 2. Legacy UA returns `surface` ineligibility, supplemental hits 429 -> retain & verify.
                 (
                     200,
                     serde_json::json!({
@@ -1148,8 +1148,9 @@ mod tests {
                     }),
                     "/usage?cedar_ember=1",
                 ),
+                (429, serde_json::Value::Null, "/usage?cedar_ember=1"),
                 (200, matching, "/api/oauth/profile"),
-                // 3. During primary cooldown, fallback returns `cli_version` + mismatched profile ->
+                // 3. During supplemental cooldown, legacy returns `cli_version` + mismatched profile ->
                 //    credits retained, ownership verification clears claimability.
                 (
                     200,
@@ -1483,7 +1484,7 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let request = read_request(&mut stream);
                 if request.starts_with("POST /token ") {

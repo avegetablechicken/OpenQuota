@@ -20,9 +20,43 @@ pub(crate) type UsageResponse = (StatusCode, Value, Option<u64>, Option<i64>);
 type UsageKey = (String, [u8; 32]);
 
 #[derive(Clone)]
-struct UsageCooldown {
+struct SupplementalUsageState {
     until: Instant,
-    response: UsageResponse,
+    consecutive_rate_limits: u32,
+}
+
+const SUPPLEMENTAL_SUCCESS_COOLDOWN_SECONDS: u64 = 30 * 60;
+const SUPPLEMENTAL_BASE_BACKOFF_SECONDS: u64 = 5 * 60;
+const SUPPLEMENTAL_MAX_BACKOFF_SECONDS: u64 = 6 * 60 * 60;
+
+fn supplemental_backoff_seconds(consecutive_rate_limits: u32, retry_after: Option<u64>) -> u64 {
+    let shift = consecutive_rate_limits.saturating_sub(1).min(10);
+    let doubled = SUPPLEMENTAL_BASE_BACKOFF_SECONDS
+        .saturating_mul(1_u64 << shift)
+        .min(SUPPLEMENTAL_MAX_BACKOFF_SECONDS);
+    let requested = retry_after
+        .unwrap_or(0)
+        .min(SUPPLEMENTAL_MAX_BACKOFF_SECONDS);
+    doubled.max(requested)
+}
+
+fn needs_supplemental_cedar_ember(body: &Value) -> bool {
+    match body.get("cedar_ember") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(block)) => matches!(
+            block.get("ineligible_reason").and_then(Value::as_str),
+            Some("cli_version" | "surface")
+        ),
+        Some(_) => false,
+    }
+}
+
+fn merge_supplemental_cedar_ember(legacy: &mut Value, supplemental: &Value) {
+    if let (Some(target), Some(cedar_ember)) =
+        (legacy.as_object_mut(), supplemental.get("cedar_ember"))
+    {
+        target.insert("cedar_ember".to_owned(), cedar_ember.clone());
+    }
 }
 
 const OAUTH_SCOPES: &str =
@@ -139,7 +173,7 @@ pub struct ClaudeRefreshResponse {
 #[derive(Clone)]
 pub struct ClaudeClient {
     client: crate::http_client::ProviderClient,
-    primary_usage_retry_at: Arc<Mutex<HashMap<UsageKey, UsageCooldown>>>,
+    supplemental_usage_state: Arc<Mutex<HashMap<UsageKey, SupplementalUsageState>>>,
 }
 
 impl ClaudeClient {
@@ -156,7 +190,7 @@ impl ClaudeClient {
                     .redirect(reqwest::redirect::Policy::none())
             })
             .map_err(|_| ClaudeError::ConnectionFailed)?,
-            primary_usage_retry_at: Default::default(),
+            supplemental_usage_state: Default::default(),
         })
     }
 
@@ -166,7 +200,7 @@ impl ClaudeClient {
                 builder.timeout(timeout)
             })
             .map_err(|_| ClaudeError::ConnectionFailed)?,
-            primary_usage_retry_at: Default::default(),
+            supplemental_usage_state: Default::default(),
         })
     }
 
@@ -176,7 +210,7 @@ impl ClaudeClient {
                 .client
                 .for_provider(provider_id)
                 .with_claude_settings(settings),
-            primary_usage_retry_at: self.primary_usage_retry_at.clone(),
+            supplemental_usage_state: self.supplemental_usage_state.clone(),
         }
     }
 
@@ -185,76 +219,87 @@ impl ClaudeClient {
         token: &str,
         config: &ClaudeOAuthConfig,
     ) -> Result<UsageResponse, ClaudeError> {
+        // Default to the legacy User-Agent for regular quota polling to avoid
+        // Anthropic's aggressive 429 filtering on `claude-cli/*` usage calls.
+        let mut legacy = self.fetch_usage_once(
+            token,
+            &config.usage_url,
+            USAGE_QUERY,
+            LEGACY_USER_AGENT,
+            false,
+        )?;
+        if !legacy.0.is_success() || !needs_supplemental_cedar_ember(&legacy.1) {
+            return Ok(legacy);
+        }
+
         let key = (
             config.usage_url.clone(),
             Sha256::digest(token.trim()).into(),
         );
         let now = Instant::now();
-        let primary_paused = self
-            .primary_usage_retry_at
+        let existing = self
+            .supplemental_usage_state
             .lock()
-            .map(|mut pauses| {
-                pauses.retain(|_, cooldown| cooldown.until > now);
-                pauses.get(&key).cloned()
-            })
-            .unwrap_or(None);
-        if let Some(cooldown) = primary_paused {
-            let mut primary = cooldown.response;
-            primary.2 = Some(
-                cooldown
-                    .until
-                    .saturating_duration_since(now)
-                    .as_secs()
-                    .max(1),
-            );
-            return self.fetch_usage_fallback(token, config, primary);
+            .ok()
+            .and_then(|states| states.get(&key).cloned());
+        if existing.as_ref().is_some_and(|state| state.until > now) {
+            return Ok(legacy);
         }
-        let primary = self.fetch_usage_once(
+
+        // Supplement with `claude-cli/*` to fetch `cedar_ember` reset metadata,
+        // applying capped exponential backoff on HTTP 429 and never failing the
+        // successful legacy reading.
+        let prev_rate_limits = existing
+            .as_ref()
+            .map_or(0, |state| state.consecutive_rate_limits);
+        match self.fetch_usage_once(
             token,
             &config.usage_url,
             USAGE_QUERY,
             USAGE_USER_AGENT,
             true,
-        )?;
-        if primary.0 == StatusCode::TOO_MANY_REQUESTS {
-            // The fallback's success must not erase the primary's rate limit.
-            // Also retain it if the fallback fails, so the next poll avoids the
-            // throttled agent. Existing provider-level backoff still applies.
-            let pause = primary
-                .2
-                .unwrap_or(5 * 60)
-                .clamp(5 * 60, MAX_RETRY_AFTER_SECONDS);
-            if let Ok(mut pauses) = self.primary_usage_retry_at.lock() {
-                pauses.insert(
-                    key,
-                    UsageCooldown {
-                        until: Instant::now() + Duration::from_secs(pause),
-                        response: primary.clone(),
-                    },
-                );
-            }
-            return self.fetch_usage_fallback(token, config, primary);
-        }
-        Ok(primary)
-    }
-
-    /// The legacy agent is optional: only success may replace the primary's known 429.
-    /// In particular, its 401/403 must never trigger an OAuth renewal.
-    fn fetch_usage_fallback(
-        &self,
-        token: &str,
-        config: &ClaudeOAuthConfig,
-        primary: UsageResponse,
-    ) -> Result<UsageResponse, ClaudeError> {
-        match self.fetch_usage_once(
-            token,
-            &config.usage_url,
-            &[("cedar_ember", "1")],
-            LEGACY_USER_AGENT,
-            false,
         ) {
-            Ok(fallback) if fallback.0.is_success() => Ok(fallback),
-            _ => Ok(primary),
+            Ok(supplemental) if supplemental.0.is_success() => {
+                if let Ok(mut states) = self.supplemental_usage_state.lock() {
+                    states.insert(
+                        key,
+                        SupplementalUsageState {
+                            until: Instant::now()
+                                + Duration::from_secs(SUPPLEMENTAL_SUCCESS_COOLDOWN_SECONDS),
+                            consecutive_rate_limits: 0,
+                        },
+                    );
+                }
+                merge_supplemental_cedar_ember(&mut legacy.1, &supplemental.1);
+                Ok(legacy)
+            }
+            Ok(supplemental) if supplemental.0 == StatusCode::TOO_MANY_REQUESTS => {
+                let consecutive = prev_rate_limits.saturating_add(1);
+                let pause = supplemental_backoff_seconds(consecutive, supplemental.2);
+                if let Ok(mut states) = self.supplemental_usage_state.lock() {
+                    states.insert(
+                        key,
+                        SupplementalUsageState {
+                            until: Instant::now() + Duration::from_secs(pause),
+                            consecutive_rate_limits: consecutive,
+                        },
+                    );
+                }
+                Ok(legacy)
+            }
+            Ok(_) | Err(_) => {
+                if let Ok(mut states) = self.supplemental_usage_state.lock() {
+                    states.insert(
+                        key,
+                        SupplementalUsageState {
+                            until: Instant::now()
+                                + Duration::from_secs(SUPPLEMENTAL_BASE_BACKOFF_SECONDS),
+                            consecutive_rate_limits: prev_rate_limits,
+                        },
+                    );
+                }
+                Ok(legacy)
+            }
         }
     }
 
@@ -672,69 +717,147 @@ mod tests {
     }
 
     #[test]
-    fn usage_primary_cooldown_survives_success_is_scoped_and_expires() {
+    fn legacy_is_default_and_supplemental_cli_backs_off_exponentially_with_cap() {
         use sha2::{Digest, Sha256};
         use std::time::{Duration, Instant};
+
+        // 1. Legacy 200 -> supplemental 429 (1st: 5m = 300s) -> returns legacy 200
+        // 2. Derived client during cooldown -> legacy 200 only (no supplemental)
+        // 3. Different token -> legacy 200 -> supplemental 200 (30m cooldown)
+        // 4. Different endpoint -> legacy 200 -> supplemental 200
+        // 5. Expire 1st cooldown -> legacy 200 -> supplemental 429 (2nd: 10m = 600s)
+        // 6. Expire 2nd cooldown -> legacy 200 -> supplemental 429 with huge Retry-After -> capped at 6h
+        // 7. Expire 3rd cooldown -> legacy 200 -> supplemental 200 -> resets consecutive_rate_limits to 0
         let (base, receiver, server) = usage_server(vec![
+            (200, None),
             (429, None),
             (200, None),
             (200, None),
             (200, None),
             (200, None),
             (200, None),
+            (200, None),
+            (429, None),
+            (200, None),
+            (429, Some(86400)),
+            (200, None),
+            (200, None),
         ]);
         let config = config(&base);
         let client = ClaudeClient::new().unwrap();
-        let before = Instant::now();
-        let (status, body, _, _) = client.fetch_usage("secret-token", &config).unwrap();
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["five_hour"]["utilization"], 12);
         let key = (
             config.usage_url.clone(),
             Sha256::digest("secret-token").into(),
         );
-        let until = client.primary_usage_retry_at.lock().unwrap()[&key].until;
-        assert!(until >= before + Duration::from_secs(300));
-        assert!(until <= Instant::now() + Duration::from_secs(300));
+
+        let before = Instant::now();
+        let (status, body, _, _) = client.fetch_usage("secret-token", &config).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["five_hour"]["utilization"], 12);
+        {
+            let state = client.supplemental_usage_state.lock().unwrap()[&key].clone();
+            assert_eq!(state.consecutive_rate_limits, 1);
+            assert!(state.until >= before + Duration::from_secs(300));
+            assert!(state.until <= Instant::now() + Duration::from_secs(300));
+        }
+
         // Provider-specific clients and clones must retain the same cooldown.
         let dir = tempfile::tempdir().unwrap();
         let derived = client
             .clone()
             .for_provider("claude", dir.path().join("settings.json"));
         derived.fetch_usage("secret-token", &config).unwrap();
+
+        // Isolated by token and endpoint.
         client.fetch_usage("other-token", &config).unwrap();
         let other_endpoint = ClaudeOAuthConfig {
             usage_url: format!("{base}/other"),
             ..config.clone()
         };
         client.fetch_usage("secret-token", &other_endpoint).unwrap();
+
+        // Expire 1st cooldown -> 2nd consecutive 429 doubles pause to 600s.
         client
-            .primary_usage_retry_at
+            .supplemental_usage_state
             .lock()
             .unwrap()
             .get_mut(&key)
             .unwrap()
             .until = Instant::now() - Duration::from_secs(1);
-        client.fetch_usage("secret-token", &config).unwrap();
-        assert!(!client
-            .primary_usage_retry_at
+        let before = Instant::now();
+        let (status, _, _, _) = client.fetch_usage("secret-token", &config).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        {
+            let state = client.supplemental_usage_state.lock().unwrap()[&key].clone();
+            assert_eq!(state.consecutive_rate_limits, 2);
+            assert!(state.until >= before + Duration::from_secs(600));
+            assert!(state.until <= Instant::now() + Duration::from_secs(600));
+        }
+
+        // Expire 2nd cooldown -> 3rd 429 with huge Retry-After is capped at 6h.
+        client
+            .supplemental_usage_state
             .lock()
             .unwrap()
-            .contains_key(&key));
+            .get_mut(&key)
+            .unwrap()
+            .until = Instant::now() - Duration::from_secs(1);
+        let before = Instant::now();
+        let (status, _, _, _) = client.fetch_usage("secret-token", &config).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        {
+            let state = client.supplemental_usage_state.lock().unwrap()[&key].clone();
+            assert_eq!(state.consecutive_rate_limits, 3);
+            assert!(
+                state.until
+                    >= before + Duration::from_secs(super::SUPPLEMENTAL_MAX_BACKOFF_SECONDS)
+            );
+            assert!(
+                state.until
+                    <= Instant::now()
+                        + Duration::from_secs(super::SUPPLEMENTAL_MAX_BACKOFF_SECONDS)
+            );
+        }
+
+        // Expire 3rd cooldown -> supplemental 200 resets consecutive_rate_limits to 0.
+        client
+            .supplemental_usage_state
+            .lock()
+            .unwrap()
+            .get_mut(&key)
+            .unwrap()
+            .until = Instant::now() - Duration::from_secs(1);
+        let before = Instant::now();
+        let (status, _, _, _) = client.fetch_usage("secret-token", &config).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        {
+            let state = client.supplemental_usage_state.lock().unwrap()[&key].clone();
+            assert_eq!(state.consecutive_rate_limits, 0);
+            assert!(
+                state.until
+                    >= before + Duration::from_secs(super::SUPPLEMENTAL_SUCCESS_COOLDOWN_SECONDS)
+            );
+        }
+
         server.join().unwrap();
         let requests: Vec<_> = receiver.try_iter().collect();
-        assert_eq!(requests.len(), 6);
-        for (index, agent) in [
+        assert_eq!(requests.len(), 13);
+        let expected_agents = [
+            super::LEGACY_USER_AGENT,
             super::USAGE_USER_AGENT,
             super::LEGACY_USER_AGENT,
             super::LEGACY_USER_AGENT,
             super::USAGE_USER_AGENT,
+            super::LEGACY_USER_AGENT,
             super::USAGE_USER_AGENT,
+            super::LEGACY_USER_AGENT,
             super::USAGE_USER_AGENT,
-        ]
-        .iter()
-        .enumerate()
-        {
+            super::LEGACY_USER_AGENT,
+            super::USAGE_USER_AGENT,
+            super::LEGACY_USER_AGENT,
+            super::USAGE_USER_AGENT,
+        ];
+        for (index, agent) in expected_agents.iter().enumerate() {
             let request = requests[index].to_ascii_lowercase();
             assert!(
                 request.contains(&format!("user-agent: {agent}")),
@@ -746,112 +869,69 @@ mod tests {
             );
         }
         assert!(requests[0].starts_with("GET /usage?cedar_ember=1 HTTP/1.1"));
-        assert!(requests[4].starts_with("GET /other?cedar_ember=1 HTTP/1.1"));
+        assert!(requests[5].starts_with("GET /other?cedar_ember=1 HTTP/1.1"));
     }
 
     #[test]
-    fn usage_cooldown_keeps_retry_after_when_fallback_is_also_limited() {
-        use std::time::{Duration, Instant};
-        let (base, receiver, server) =
-            usage_server(vec![(429, Some(5400)), (429, Some(60)), (429, Some(120))]);
-        let client = ClaudeClient::new().unwrap();
-        let before = Instant::now();
-        let (status, _, retry, _) = client.fetch_usage("test-token", &config(&base)).unwrap();
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(retry, Some(5400));
-        let until = client
-            .primary_usage_retry_at
-            .lock()
-            .unwrap()
-            .values()
-            .next()
-            .unwrap()
-            .until;
-        assert!(until >= before + Duration::from_secs(5400));
-        assert!(until <= Instant::now() + Duration::from_secs(5400));
-        let (status, _, retry, _) = client.fetch_usage("test-token", &config(&base)).unwrap();
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert!(matches!(retry, Some(seconds) if (5395..=5400).contains(&seconds)));
-        server.join().unwrap();
-        let requests: Vec<_> = receiver.try_iter().collect();
-        assert_eq!(requests.len(), 3);
-        assert!(requests[2].contains(super::LEGACY_USER_AGENT));
+    fn supplemental_backoff_doubles_and_caps_at_six_hours() {
+        assert_eq!(super::supplemental_backoff_seconds(1, None), 300);
+        assert_eq!(super::supplemental_backoff_seconds(2, None), 600);
+        assert_eq!(super::supplemental_backoff_seconds(3, None), 1200);
+        assert_eq!(super::supplemental_backoff_seconds(4, None), 2400);
+        assert_eq!(super::supplemental_backoff_seconds(5, None), 4800);
+        assert_eq!(super::supplemental_backoff_seconds(6, None), 9600);
+        assert_eq!(super::supplemental_backoff_seconds(7, None), 19200);
+        assert_eq!(super::supplemental_backoff_seconds(8, None), 21600);
+        assert_eq!(super::supplemental_backoff_seconds(20, None), 21600);
+        assert_eq!(super::supplemental_backoff_seconds(1, Some(5400)), 5400);
+        assert_eq!(super::supplemental_backoff_seconds(1, Some(99999)), 21600);
     }
 
     #[test]
-    fn failed_legacy_responses_never_replace_the_primary_rate_limit() {
-        for fallback_status in [401, 403, 429, 500, 503] {
-            let (base, requests, server) = usage_server(vec![
-                (429, Some(1800)),
-                (fallback_status, Some(1)),
-                (fallback_status, Some(2)),
-            ]);
+    fn legacy_non_success_returns_immediately_without_calling_supplemental() {
+        for legacy_status in [401, 403, 429, 500, 503] {
+            let (base, receiver, server) = usage_server(vec![(legacy_status, Some(1800))]);
             let client = ClaudeClient::new().unwrap();
-            let config = config(&base);
-            let primary = client.fetch_usage("same-token", &config).unwrap();
-            assert_eq!(primary.0, StatusCode::TOO_MANY_REQUESTS);
-            assert_eq!(primary.2, Some(1800));
-            let during_cooldown = client.fetch_usage("same-token", &config).unwrap();
-            assert_eq!(during_cooldown.0, StatusCode::TOO_MANY_REQUESTS);
-            assert_eq!(during_cooldown.1, primary.1);
-            assert!(matches!(during_cooldown.2, Some(seconds) if (1795..=1800).contains(&seconds)));
+            let (status, _, retry, _) = client.fetch_usage("same-token", &config(&base)).unwrap();
             server.join().unwrap();
-            assert_eq!(requests.try_iter().count(), 3);
-        }
-    }
-
-    #[test]
-    fn a_failed_legacy_transport_keeps_the_primary_response_during_cooldown() {
-        let (base, _requests, server) = usage_server(vec![(429, Some(1800))]);
-        let client = ClaudeClient::new().unwrap();
-        let config = config(&base);
-        let primary = client.fetch_usage("same-token", &config).unwrap();
-        server.join().unwrap();
-        assert_eq!(primary.0, StatusCode::TOO_MANY_REQUESTS);
-        let during_cooldown = client.fetch_usage("same-token", &config).unwrap();
-        assert_eq!(during_cooldown.0, primary.0);
-        assert_eq!(during_cooldown.1, primary.1);
-        assert!(during_cooldown.2.unwrap() > 1700);
-    }
-
-    #[test]
-    fn failed_legacy_responses_preserve_the_primary_rate_limit() {
-        use std::{
-            io::{Read, Write},
-            net::TcpListener,
-            thread,
-        };
-        for fallback_status in [401, 403, 429, 500, 503] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            let server = thread::spawn(move || {
-                for (status, body) in [
-                    (429, r#"{"error":"primary_rate_limit"}"#),
-                    (fallback_status, r#"{"error":"legacy_failure"}"#),
-                ] {
-                    let (mut stream, _) = listener.accept().unwrap();
-                    stream
-                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                        .unwrap();
-                    let mut request = Vec::new();
-                    while !request.windows(4).any(|part| part == b"\r\n\r\n") {
-                        let mut chunk = [0_u8; 4096];
-                        let count = stream.read(&mut chunk).unwrap();
-                        assert!(count > 0);
-                        request.extend_from_slice(&chunk[..count]);
-                    }
-                    write!(stream,"HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nContent-Type: application/json\r\nRetry-After: 1800\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-                }
-            });
-            let (status, body, retry, _) = ClaudeClient::new()
-                .unwrap()
-                .fetch_usage("test-token", &config(&base))
-                .unwrap();
-            server.join().unwrap();
-            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-            assert_eq!(body["error"], "primary_rate_limit");
+            assert_eq!(status.as_u16(), legacy_status);
             assert_eq!(retry, Some(1800));
+            let requests: Vec<_> = receiver.try_iter().collect();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].contains(super::LEGACY_USER_AGENT));
         }
+    }
+
+    #[test]
+    fn failed_supplemental_responses_never_override_legacy_success() {
+        for supplemental_status in [401, 403, 429, 500, 503] {
+            let (base, receiver, server) =
+                usage_server(vec![(200, None), (supplemental_status, Some(60))]);
+            let client = ClaudeClient::new().unwrap();
+            let (status, body, _, _) = client.fetch_usage("same-token", &config(&base)).unwrap();
+            server.join().unwrap();
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["five_hour"]["utilization"], 12);
+            let requests: Vec<_> = receiver.try_iter().collect();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].contains(super::LEGACY_USER_AGENT));
+            assert!(requests[1].contains(super::USAGE_USER_AGENT));
+        }
+    }
+
+    #[test]
+    fn eligible_cedar_ember_in_legacy_skips_supplemental_request() {
+        let base = test_http::serve_once(
+            200,
+            &[],
+            r#"{"five_hour":{"utilization":12},"cedar_ember":{"eligible":true,"grants":[]}}"#,
+        );
+        let (status, body, _, _) = ClaudeClient::new()
+            .unwrap()
+            .fetch_usage("test-token", &config(&base))
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["cedar_ember"]["eligible"], true);
     }
 
     #[test]
