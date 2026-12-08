@@ -4,13 +4,13 @@ OpenQuota combines OpenCode Go quota information with usage recorded by local Op
 
 ## What it tracks
 
-| Metric                           | Meaning                                           |
-| -------------------------------- | ------------------------------------------------- |
-| Session                          | OpenCode Go rolling-window usage                  |
-| Weekly                           | OpenCode Go weekly usage                           |
-| Monthly                          | OpenCode Go monthly usage                          |
-| Today / Yesterday / Last 30 Days | Local hosted usage and spend recorded by OpenCode |
-| Usage Trend                      | Recent local usage over time                      |
+| Metric                           | Meaning                                        |
+| -------------------------------- | ---------------------------------------------- |
+| Session                          | OpenCode Go rolling-window usage               |
+| Weekly                           | OpenCode Go weekly usage                       |
+| Monthly                          | OpenCode Go monthly usage                      |
+| Today / Yesterday / Last 30 Days | Hosted usage and spend, per device and account |
+| Usage Trend                      | Recent usage over time, per device and account |
 
 Go quota rows appear when a compatible OpenCode Go login is available. Local history can still be
 shown when OpenCode has been used without that plan.
@@ -20,6 +20,18 @@ and reflect the limits enforced by OpenCode. Local usage history remains separat
 the OpenCode data directory. OpenCode-hosted requests remain on the OpenCode card; direct Anthropic
 requests are attributed to Claude, while direct OpenAI and OpenAI Codex requests are attributed to
 Codex.
+
+## Account history
+
+With an OpenCode Go key, OpenQuota also reads the workspace's
+[usage export](https://opencode.ai/docs/console/api/usage-export) with the same key and shows it as
+the card's **Account** history. It covers every device and client that uses the workspace, and
+its costs are the ones OpenCode reports. Only OpenCode-hosted rows (Go and Zen) are counted;
+requests through your own Claude, Codex or other subscriptions belong on those cards. The export
+counts whole UTC days, so each day is shown on its UTC date.
+
+If the export cannot be read, the quotas still refresh and the last account history stays on
+screen. Members of a shared workspace who cannot read its usage see no account history.
 
 The Session window starts on first use. Until then the dashboard shows 0% used and **Not started**
 instead of a reset countdown, and the menu bar omits the value.

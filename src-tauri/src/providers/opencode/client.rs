@@ -6,6 +6,9 @@ use serde_json::Value;
 use super::OpenCodeError;
 
 const GO_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
+/// The 30 days the card shows; the export counts whole UTC days, including today.
+const USAGE_EXPORT_URL: &str = "https://opencode.ai/console/api/v2/usage/export?range=30d";
+const MAX_EXPORT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(super) struct UsageResponse {
@@ -13,17 +16,28 @@ pub(super) struct UsageResponse {
     pub(super) body: Value,
 }
 
+#[derive(Debug)]
+pub(super) struct ExportResponse {
+    pub(super) status: StatusCode,
+    pub(super) text: String,
+}
+
 pub(super) struct OpenCodeClient {
     client: crate::http_client::ProviderClient,
     usage_url: String,
+    export_url: String,
 }
 
 impl OpenCodeClient {
     pub(super) fn new() -> Result<Self, OpenCodeError> {
-        Self::with_endpoint(GO_USAGE_URL, Duration::from_secs(15))
+        Self::with_endpoints(GO_USAGE_URL, USAGE_EXPORT_URL, Duration::from_secs(15))
     }
 
-    fn with_endpoint(usage_url: &str, timeout: Duration) -> Result<Self, OpenCodeError> {
+    fn with_endpoints(
+        usage_url: &str,
+        export_url: &str,
+        timeout: Duration,
+    ) -> Result<Self, OpenCodeError> {
         Ok(Self {
             client: crate::http_client::ProviderClient::new("opencode", move |builder| {
                 builder
@@ -33,6 +47,7 @@ impl OpenCodeClient {
             })
             .map_err(|_| OpenCodeError::ConnectionFailed)?,
             usage_url: usage_url.into(),
+            export_url: export_url.into(),
         })
     }
 
@@ -64,11 +79,48 @@ impl OpenCodeClient {
             .unwrap_or(Value::Null);
         Ok(UsageResponse { status, body })
     }
+
+    /// The workspace's usage export. OpenCode Go keys are Console API keys for their workspace.
+    pub(super) fn fetch_usage_export(
+        &self,
+        api_key: &str,
+    ) -> Result<ExportResponse, OpenCodeError> {
+        let started = std::time::Instant::now();
+        let response = self
+            .client
+            .current()
+            .map_err(|_| OpenCodeError::ConnectionFailed)?
+            .get(&self.export_url)
+            .bearer_auth(api_key)
+            .header("Accept", "text/csv")
+            .send()
+            .map_err(|_| {
+                crate::app_warn!("http", "opencode usage export request failed (transport)");
+                OpenCodeError::ConnectionFailed
+            })?;
+        let status = response.status();
+        crate::app_debug!(
+            "http",
+            "opencode usage export HTTP {} ({}ms)",
+            status.as_u16(),
+            started.elapsed().as_millis()
+        );
+        let mut text = response.text().unwrap_or_default();
+        if text.len() > MAX_EXPORT_BYTES {
+            text.clear();
+        }
+        Ok(ExportResponse { status, text })
+    }
 }
 
 #[cfg(test)]
 impl OpenCodeClient {
     pub(super) fn for_test(url: &str, timeout: Duration) -> Self {
-        Self::with_endpoint(url, timeout).expect("test OpenCode endpoint should be valid")
+        Self::for_test_export(url, "http://127.0.0.1:1", timeout)
+    }
+
+    pub(super) fn for_test_export(usage_url: &str, export_url: &str, timeout: Duration) -> Self {
+        Self::with_endpoints(usage_url, export_url, timeout)
+            .expect("test OpenCode endpoints should be valid")
     }
 }

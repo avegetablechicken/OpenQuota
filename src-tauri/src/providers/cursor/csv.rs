@@ -56,7 +56,7 @@ pub fn parse_usage_csv(csv: &str, pricing: &ModelPricing) -> Vec<CursorCsvRow> {
         .collect()
 }
 
-fn records(csv: &str) -> Vec<HashMap<String, String>> {
+pub(crate) fn records(csv: &str) -> Vec<HashMap<String, String>> {
     let rows = parse_rows(csv);
     let Some(headers) = rows.first() else {
         return Vec::new();

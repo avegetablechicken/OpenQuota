@@ -1,3 +1,4 @@
+mod account_history;
 mod client;
 mod database;
 mod mapper;
@@ -13,7 +14,7 @@ use thiserror::Error;
 use crate::{
     models::{
         MetricDefinition, MetricSection, ProviderDefinition, ProviderErrorKind, ProviderLink,
-        ProviderSnapshot, UsageHistories, UsagePeriodSelection,
+        ProviderSnapshot, UsageHistories, UsageHistory, UsagePeriodSelection,
     },
     pricing::{ModelPricing, PricingStore},
 };
@@ -181,19 +182,67 @@ impl OpenCodeProvider {
         }
     }
 
-    fn refresh_snapshot(&self) -> Result<ProviderSnapshot, OpenCodeError> {
+    /// The snapshot, and whether its account history could not be read (so the cached one stays).
+    fn refresh_snapshot(&self) -> Result<(ProviderSnapshot, bool), OpenCodeError> {
         let now = (self.now)();
         let Some(key) = self.paths.go_api_key()? else {
             if self.paths.database_files()?.is_empty() {
                 return Err(OpenCodeError::NotDetected);
             }
             // No online source has been refreshed. Local success/failure determines availability.
-            return Ok(snapshot(None, Vec::new(), Vec::new(), DateTime::UNIX_EPOCH));
+            return Ok((
+                snapshot(None, Vec::new(), Vec::new(), DateTime::UNIX_EPOCH),
+                false,
+            ));
         };
         let client = self.client.as_ref().map_err(|error| *error)?;
         let quotas = map_go_usage(client.fetch_go_usage(&key)?, now)?;
-        Ok(snapshot(Some("Go".into()), quotas, Vec::new(), now))
+        let history = self.account_history(client, &key, now);
+        let history_failed = matches!(history, AccountHistory::Failed);
+        let warnings = if history_failed {
+            vec!["OpenCode account usage history could not be refreshed.".to_owned()]
+        } else {
+            Vec::new()
+        };
+        let mut snapshot = snapshot(Some("Go".into()), quotas, warnings, now);
+        if let AccountHistory::Read(history) = history {
+            snapshot.usage_histories.account = Some(*history);
+        }
+        Ok((snapshot, history_failed))
     }
+
+    /// The account history is additive: failing to read it never hides the Go quotas.
+    fn account_history(
+        &self,
+        client: &OpenCodeClient,
+        key: &str,
+        now: DateTime<Utc>,
+    ) -> AccountHistory {
+        let response = match client.fetch_usage_export(key) {
+            Ok(response) => response,
+            Err(_) => return AccountHistory::Failed,
+        };
+        match response.status.as_u16() {
+            200..=299 => {
+                account_history::account_history(&response.text, now, &self.pricing.current())
+                    .map_or(AccountHistory::Failed, |history| {
+                        AccountHistory::Read(Box::new(history))
+                    })
+            }
+            // Members of a shared workspace cannot read its usage; that is not a failure.
+            403 => AccountHistory::Unavailable,
+            status => {
+                crate::app_warn!("http", "opencode usage export HTTP {status}");
+                AccountHistory::Failed
+            }
+        }
+    }
+}
+
+enum AccountHistory {
+    Read(Box<UsageHistory>),
+    Unavailable,
+    Failed,
 }
 
 impl UsageProvider for OpenCodeProvider {
@@ -229,7 +278,19 @@ impl UsageProvider for OpenCodeProvider {
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        self.refresh_snapshot().map_err(ProviderError::from)
+        self.refresh_snapshot()
+            .map(|(snapshot, _)| snapshot)
+            .map_err(ProviderError::from)
+    }
+
+    fn refresh_for_service(&self) -> Result<crate::providers::ProviderRefresh, ProviderError> {
+        let (snapshot, history_failed) = self.refresh_snapshot().map_err(ProviderError::from)?;
+        Ok(crate::providers::ProviderRefresh {
+            snapshot,
+            cache_identity: None,
+            account: None,
+            keep_previous_history: history_failed,
+        })
     }
 }
 

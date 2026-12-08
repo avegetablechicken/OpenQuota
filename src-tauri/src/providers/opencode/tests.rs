@@ -827,9 +827,10 @@ fn account_usage_endpoint_populates_quotas_without_local_history() {
     })
     .to_string();
     let url = crate::providers::test_http::serve_once(200, &[], &body);
+    let export = crate::providers::test_http::serve_once(200, &[], &usage_export());
     let provider = OpenCodeProvider::with_dependencies(
         OpenCodePaths::for_data_directory(directory.path().to_path_buf()),
-        test_client(&url),
+        OpenCodeClient::for_test_export(&url, &export, Duration::from_secs(1)),
         pricing_store(directory.path()),
         now(),
     );
@@ -839,6 +840,9 @@ fn account_usage_endpoint_populates_quotas_without_local_history() {
     let snapshot = state.snapshot.unwrap();
 
     assert_eq!(snapshot.plan.as_deref(), Some("Go"));
+    let account = snapshot.usage_histories.account.as_ref().unwrap();
+    assert_eq!(account.today.as_ref().unwrap().tokens, 11_928);
+    assert_eq!(account.daily.len(), 2);
     assert_eq!(snapshot.quotas[0].used_percent, 31.0);
     assert_eq!(snapshot.quotas[1].used_percent, 100.0);
     assert_eq!(
@@ -1174,4 +1178,88 @@ fn readable_local_database_needs_no_go_login() {
             .estimated_cost_usd,
         Some(1.0)
     );
+}
+
+fn usage_export() -> String {
+    [
+        "day,user_type,user_id,user_name,provider,model,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cost_micro_cents,cost_usd",
+        "2026-07-18,member,user_1,ada@example.com,opencode-go,glm-5.3-flash,2,11901,27,0,0,0,179865,0.00179865",
+        "2026-07-18,member,user_1,ada@example.com,anthropic,claude-sonnet-5-5,9,1000,10,0,0,0,0,0.00",
+        "2026-07-10,service_account,svcacct_1,CI,opencode-go,glm-5.3,114,790290,264650,4579405,0,0,346151130,3.4615113",
+    ]
+    .map(|line| format!("{line}\r\n"))
+    .concat()
+}
+
+fn go_key_provider(directory: &Path, export_status: u16, export_body: &str) -> OpenCodeProvider {
+    fs::write(
+        directory.join("auth.json"),
+        r#"{"opencode-go":{"type":"api","key":"secret-key"}}"#,
+    )
+    .unwrap();
+    let usage = serde_json::json!({"usage": {
+        "rolling": {"percent": 31, "resetsAt": "2026-07-18T14:00:00Z", "status": "ok"},
+        "weekly": {"percent": 40, "resetsAt": "2026-07-20T00:00:00Z", "status": "ok"},
+        "monthly": {"percent": 50, "resetsAt": "2026-08-01T00:00:00Z", "status": "ok"}
+    }})
+    .to_string();
+    OpenCodeProvider::with_dependencies(
+        OpenCodePaths::for_data_directory(directory.to_path_buf()),
+        OpenCodeClient::for_test_export(
+            &crate::providers::test_http::serve_once(200, &[], &usage),
+            &crate::providers::test_http::serve_once(export_status, &[], export_body),
+            Duration::from_secs(1),
+        ),
+        pricing_store(directory),
+        now(),
+    )
+}
+
+#[test]
+fn failed_account_history_keeps_the_previous_one_and_the_quotas() {
+    let directory = tempdir().unwrap();
+    let first = service_refresh(
+        go_key_provider(directory.path(), 200, &usage_export()),
+        directory.path(),
+    );
+    let first_account = first.snapshot.unwrap().usage_histories.account.unwrap();
+
+    let second = service_refresh(
+        go_key_provider(directory.path(), 500, "{}"),
+        directory.path(),
+    );
+
+    assert!(second.error.is_none());
+    let snapshot = second.snapshot.unwrap();
+    assert_eq!(snapshot.quotas[0].used_percent, 31.0);
+    assert_eq!(snapshot.usage_histories.account, Some(first_account));
+    assert_eq!(
+        snapshot.warnings,
+        ["OpenCode account usage history could not be refreshed."]
+    );
+}
+
+#[test]
+fn unreadable_export_bodies_count_as_failed_history() {
+    let directory = tempdir().unwrap();
+    let (snapshot, history_failed) = go_key_provider(directory.path(), 200, "<html>sign in</html>")
+        .refresh_snapshot()
+        .unwrap();
+
+    assert!(history_failed);
+    assert!(snapshot.usage_histories.account.is_none());
+}
+
+#[test]
+fn members_without_usage_access_get_quotas_without_account_history() {
+    let directory = tempdir().unwrap();
+    let (snapshot, history_failed) =
+        go_key_provider(directory.path(), 403, r#"{"error":"forbidden"}"#)
+            .refresh_snapshot()
+            .unwrap();
+
+    assert!(!history_failed);
+    assert!(snapshot.warnings.is_empty());
+    assert!(snapshot.usage_histories.account.is_none());
+    assert_eq!(snapshot.quotas.len(), 3);
 }
