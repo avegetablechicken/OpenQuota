@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { Tween } from 'svelte/motion';
   import { slide } from 'svelte/transition';
   import { clampFixedPopoverTop, computeFixedPopoverTop } from './floatingPosition';
   import Icon from './Icon.svelte';
-  import { springMotion } from './motion';
+  import { springMotion, verticalSlide } from './motion';
   import { sub2ApiUpstreams } from './sub2ApiUpstreams';
   import { formatSpendValue, totalSpendRingCenter } from './metricFormat';
   import { popupMenu } from './nativeMenu';
@@ -11,7 +12,12 @@
   import { dashboardKeyshortcuts } from './dashboardShortcuts';
   import type { ProviderCatalogIndex } from './metrics';
   import { TOTAL_SPEND_GEOMETRY } from './shareCard';
-  import { ringSectorPath, spendRingArcs } from './spendRing';
+  import {
+    interpolateSpendRingArcs,
+    ringSectorPath,
+    spendRingArcs,
+    type SpendRingArc,
+  } from './spendRing';
   import {
     emptySpendMessage,
     projectSpend,
@@ -66,6 +72,24 @@
   const accountProjection = $derived(
     projections.find((projection) => projection.scope === 'account') ?? null,
   );
+  // Each scope's ring sweeps its slices to the new shares when the period or data changes.
+  // A scope that has just come into view shows its ring as-is; its section slides in instead.
+  const ringTweens: Record<SpendProjection['scope'], Tween<SpendRingArc[]>> = {
+    localDevice: new Tween<SpendRingArc[]>([], { interpolate: interpolateSpendRingArcs }),
+    account: new Tween<SpendRingArc[]>([], { interpolate: interpolateSpendRingArcs }),
+  };
+  let ringScopesShown: SpendProjection['scope'][] = [];
+  $effect.pre(() => {
+    const motion = springMotion(reducedMotion);
+    for (const projection of projections) {
+      const arcs = spendRingArcs(projection.slices);
+      const animate = ringScopesShown.includes(projection.scope);
+      untrack(
+        () => void ringTweens[projection.scope].set(arcs, animate ? motion : { duration: 0 }),
+      );
+    }
+    ringScopesShown = projections.map((projection) => projection.scope);
+  });
   function dividerSlide(
     node: Element,
     params: { duration: number; easing: (t: number) => number },
@@ -211,6 +235,49 @@
     };
   }
 
+  // Legend rows that change places slide to their new spot. Rows that come and go open and
+  // close in flow, so the legend and the ring centred beside it move with them; Svelte's
+  // animate:flip would instead lift leaving rows out of flow and snap the card's height.
+  const legendFlips = new WeakMap<HTMLElement, Animation>();
+  let legendTopsBefore = new Map<string, number>();
+  $effect.pre(() => {
+    void projections;
+    legendTopsBefore = new Map(
+      [...billingRowNodes].map(([key, node]) => [key, node.getBoundingClientRect().top]),
+    );
+  });
+  $effect(() => {
+    void projections;
+    const before = legendTopsBefore;
+    const motion = springMotion(untrack(() => reducedMotion));
+    if (motion.duration === 0 || before.size === 0) return;
+    // Wait for entering rows to take their collapsed starting height.
+    void tick().then(() => {
+      const moves: Array<[HTMLElement, number]> = [];
+      for (const [key, node] of billingRowNodes) {
+        const top = before.get(key);
+        if (top === undefined || typeof node.animate !== 'function') continue;
+        legendFlips.get(node)?.cancel();
+        moves.push([node, top]);
+      }
+      for (const [node, top] of moves) {
+        const delta = top - node.getBoundingClientRect().top;
+        if (Math.abs(delta) < 0.5) continue;
+        const steps = Math.max(1, Math.ceil(motion.duration / (1000 / 60)));
+        const animation = node.animate(
+          Array.from({ length: steps + 1 }, (_, step) => ({
+            transform: `translateY(${delta * (1 - motion.easing(step / steps))}px)`,
+          })),
+          { duration: motion.duration, easing: 'linear' },
+        );
+        legendFlips.set(node, animation);
+        animation.onfinish = () => {
+          if (legendFlips.get(node) === animation) legendFlips.delete(node);
+        };
+      }
+    });
+  });
+
   function billingKeyFor(scope: SpendProjection['scope'], id: string) {
     return `${scope}:${id}`;
   }
@@ -347,18 +414,18 @@
       </h2>
     {/if}
     {#if projection.slices.length === 0}
-      <div class="total-card__empty">
+      <div class="total-card__empty" transition:verticalSlide={springMotion(reducedMotion)}>
         <span>{emptySpendMessage(settings.totalSpendMetric)}</span>
       </div>
     {:else}
-      <div class="total-card__body">
+      <div class="total-card__body" transition:verticalSlide={springMotion(reducedMotion)}>
         <div class="spend-ring">
           <svg
             viewBox={`0 0 ${TOTAL_SPEND_GEOMETRY.ringDiameter} ${TOTAL_SPEND_GEOMETRY.ringDiameter}`}
             shape-rendering="geometricPrecision"
             aria-hidden="true"
           >
-            {#each spendRingArcs(projection.slices) as segment (segment.id)}
+            {#each ringTweens[projection.scope].current as segment (segment.id)}
               {@const segmentKey = billingKeyFor(projection.scope, segment.id)}
               <path
                 role="presentation"
@@ -403,6 +470,7 @@
               class="spend-legend__row"
               class:spend-legend__billing={!!tooltipId}
               use:registerNode={{ map: billingRowNodes, key: billingKey }}
+              transition:verticalSlide={springMotion(reducedMotion)}
             >
               {#if tooltipId}
                 <button
@@ -912,10 +980,17 @@
       font-size: var(--total-center-unit-size);
     }
 
+    /* Rows are spaced by their own padding rather than the grid gap, so a row that opens or
+       closes brings its spacing with it instead of snapping the gap in or out. */
     .spend-legend {
       align-content: center;
-      gap: 7px 8px;
+      gap: 0 8px;
+      margin: -3.5px 0;
       font-size: var(--total-legend-size);
+    }
+
+    .spend-legend__row {
+      padding: 3.5px 0;
     }
 
     .spend-legend__row i {

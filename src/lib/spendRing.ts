@@ -32,6 +32,47 @@ export function spendRingArcs(slices: SpendRingSlice[]): SpendRingArc[] {
   });
 }
 
+const VISIBLE_ARC_WIDTH = 1e-6;
+
+/** Where a slice that exists on only one side of a change grows from or shrinks to: the
+ * end, on the other side, of the nearest earlier slice that exists on both. */
+function arcAnchor(
+  arcs: SpendRingArc[],
+  index: number,
+  other: Map<string, SpendRingArc>,
+): SpendRingArc {
+  for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+    const match = other.get(arcs[earlier].id);
+    if (match) return { id: arcs[index].id, start: match.end, end: match.end };
+  }
+  return { id: arcs[index].id, start: 0, end: 0 };
+}
+
+/** Tween interpolator: every slice sweeps its own start and end, new slices open out of the
+ * boundary they appear at, and removed slices close into theirs. */
+export function interpolateSpendRingArcs(
+  from: SpendRingArc[],
+  to: SpendRingArc[],
+): (t: number) => SpendRingArc[] {
+  // An interrupted tween can leave closed or overshot slices behind; they are already gone.
+  const visible = from.filter((arc) => arc.end - arc.start > VISIBLE_ARC_WIDTH);
+  const fromById = new Map(visible.map((arc) => [arc.id, arc]));
+  const toById = new Map(to.map((arc) => [arc.id, arc]));
+  const pairs: Array<[SpendRingArc, SpendRingArc]> = to.map((arc, index) => [
+    fromById.get(arc.id) ?? arcAnchor(to, index, fromById),
+    arc,
+  ]);
+  visible.forEach((arc, index) => {
+    if (!toById.has(arc.id)) pairs.push([arc, arcAnchor(visible, index, toById)]);
+  });
+  return (t) =>
+    pairs.map(([start, end]) => ({
+      id: end.id,
+      start: start.start + (end.start - start.start) * t,
+      end: start.end + (end.end - start.end) * t,
+    }));
+}
+
 interface Point {
   x: number;
   y: number;
