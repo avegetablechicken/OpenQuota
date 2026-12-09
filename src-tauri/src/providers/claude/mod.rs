@@ -192,6 +192,8 @@ pub struct ClaudeProvider {
     storage: Arc<Storage>,
     pricing: Arc<PricingStore>,
     client: ClaudeClient,
+    /// Keep an in-flight refresh from restoring inventory invalidated by a redemption.
+    live_usage_lock: Mutex<()>,
     cached_credential_fingerprint: Mutex<Option<[u8; 32]>>,
     last_good: Mutex<Option<ProviderSnapshot>>,
     rate_limited_until: Mutex<Option<chrono::DateTime<Utc>>>,
@@ -225,6 +227,7 @@ impl ClaudeProvider {
             storage,
             pricing,
             client,
+            live_usage_lock: Mutex::new(()),
             cached_credential_fingerprint: Mutex::new(None),
             last_good: Mutex::new(None),
             rate_limited_until: Mutex::new(None),
@@ -246,6 +249,10 @@ impl ClaudeProvider {
         &self,
         config: &auth::ClaudeOAuthConfig,
     ) -> Result<(ProviderSnapshot, Option<String>), ClaudeError> {
+        let _live_usage = self
+            .live_usage_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let identity = accounts::identity_for_scope(&self.credential_scope);
         // A login switched mid-refresh must not publish one account's usage under the identity
         // of another, nor reload credentials for the new login within this refresh.
@@ -588,6 +595,17 @@ impl ClaudeProvider {
         }
     }
 
+    fn invalidate_reset_inventory(&self) {
+        if let Ok(mut last) = self.last_good.lock() {
+            if let Some(snapshot) = last.as_mut() {
+                snapshot
+                    .value_metrics
+                    .retain(|metric| metric.id != "claudeRateLimitResets");
+            }
+        }
+        self.client.invalidate_reset_inventory();
+    }
+
     fn replace_live_usage_fingerprint(&self, previous: [u8; 32], current: [u8; 32]) {
         if let Ok(mut active) = self.cached_credential_fingerprint.lock() {
             if active.as_ref() == Some(&previous) {
@@ -731,13 +749,21 @@ impl crate::providers::UsageProvider for ClaudeProvider {
         let Some(account) = claim.account.as_deref() else {
             return Some(ResetClaimOutcome::Failed);
         };
+        let _live_usage = self
+            .live_usage_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let Some(claims) = self
             .reset_claims
             .get_or_init(|| reset_claim::ClaudeResetClaimService::new().ok())
         else {
             return Some(ResetClaimOutcome::Failed);
         };
-        Some(claims.claim(claim.expires_at, claim.kind, account, &claim.request_id))
+        let outcome = claims.claim(claim.expires_at, claim.kind, account, &claim.request_id);
+        if outcome == ResetClaimOutcome::Success {
+            self.invalidate_reset_inventory();
+        }
+        Some(outcome)
     }
 
     fn supports_local_usage(&self) -> bool {
@@ -992,6 +1018,103 @@ mod tests {
             pricing,
             ClaudeClient::new().unwrap(),
         )))
+    }
+
+    #[test]
+    fn redeemed_reset_inventory_is_refetched_and_never_retained_on_fallback() {
+        for supplemental_status in [200, 429] {
+            let directory = tempdir().unwrap();
+            let root = directory.path().join("claude");
+            fs::create_dir_all(&root).unwrap();
+            fs::write(
+                root.join(".credentials.json"),
+                credential_json("test-token", "test-refresh", "max"),
+            )
+            .unwrap();
+            let org = "550e8400-e29b-41d4-a716-446655440000";
+            fs::write(
+                root.join(".claude.json"),
+                serde_json::json!({"oauthAccount": {
+                    "accountUuid": "account-a", "organizationUuid": org
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            let provider = isolated_provider(directory.path(), &root);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let legacy = serde_json::json!({"five_hour": {"utilization": 12}});
+            let server = thread::spawn(move || {
+                for (status, body, path) in [
+                    (200, legacy.clone(), "/usage?cedar_ember=1"),
+                    (
+                        200,
+                        serde_json::json!({"cedar_ember": {
+                            "eligible": true, "next_grant_id": "full",
+                            "grants": [{"id": "full", "resets_left": 1,
+                                "ends_at": "2099-12-01T00:00:00Z", "usable_now": true,
+                                "clears": ["five_hour", "seven_day"]}]
+                        }}),
+                        "/usage?cedar_ember=1",
+                    ),
+                    (
+                        200,
+                        serde_json::json!({
+                            "account": {"uuid": "account-a"}, "organization": {"uuid": org}
+                        }),
+                        "/api/oauth/profile",
+                    ),
+                    (200, legacy, "/usage?cedar_ember=1"),
+                    (
+                        supplemental_status,
+                        serde_json::json!({"cedar_ember": {
+                            "eligible": true, "grants": []
+                        }}),
+                        "/usage?cedar_ember=1",
+                    ),
+                ] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(StdDuration::from_secs(5)))
+                        .unwrap();
+                    let request = read_request(&mut stream);
+                    assert!(request.starts_with(&format!("GET {path} ")), "{request}");
+                    let body = body.to_string();
+                    write!(stream,
+                        "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ).unwrap();
+                }
+            });
+            let config = ClaudeOAuthConfig {
+                usage_url: format!("{base}/usage"),
+                refresh_url: format!("{base}/token"),
+                client_id: "test".into(),
+            };
+            let (before, _) = provider.refresh_inner_with_config(&config).unwrap();
+            assert_eq!(before.value_metrics[0].values[0].number, 1.0);
+
+            // This is the cache boundary reached only after a confirmed redemption.
+            provider.invalidate_reset_inventory();
+            let (after, _) = provider.refresh_inner_with_config(&config).unwrap();
+            assert_eq!(after.quotas, before.quotas);
+            let resets = after
+                .value_metrics
+                .iter()
+                .find(|m| m.id == "claudeRateLimitResets");
+            if supplemental_status == 200 {
+                let resets = resets.unwrap();
+                assert_eq!(resets.values[0].number, 0.0);
+                assert!(resets.reset_credits.is_empty());
+                assert!(resets.expiries_at.is_empty());
+            } else {
+                assert!(
+                    resets.is_none(),
+                    "a failed read must not resurrect the spent reset"
+                );
+            }
+            server.join().unwrap();
+        }
     }
 
     #[test]

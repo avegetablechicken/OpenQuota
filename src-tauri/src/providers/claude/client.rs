@@ -303,6 +303,14 @@ impl ClaudeClient {
         }
     }
 
+    /// A successful redemption makes cached reset inventory obsolete. Allow a fresh
+    /// supplemental reading, while preserving server rate-limit backoff.
+    pub(crate) fn invalidate_reset_inventory(&self) {
+        if let Ok(mut states) = self.supplemental_usage_state.lock() {
+            states.retain(|_, state| state.consecutive_rate_limits > 0);
+        }
+    }
+
     fn fetch_usage_once(
         &self,
         token: &str,
@@ -714,6 +722,19 @@ mod tests {
             }
         });
         (format!("http://{address}"), receiver, server)
+    }
+
+    #[test]
+    fn reset_inventory_invalidation_preserves_rate_limit_backoff() {
+        let (base, _receiver, server) =
+            usage_server(vec![(200, None), (429, Some(600)), (200, None)]);
+        let client = ClaudeClient::new().unwrap();
+        let config = config(&base);
+        client.fetch_usage("test-token", &config).unwrap();
+        client.invalidate_reset_inventory();
+        // Only the legacy request runs: the supplemental 429 backoff still applies.
+        client.fetch_usage("test-token", &config).unwrap();
+        server.join().unwrap();
     }
 
     #[test]
