@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{io::Read, time::Duration};
 
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -105,10 +105,11 @@ impl OpenCodeClient {
             status.as_u16(),
             started.elapsed().as_millis()
         );
-        let mut text = response.text().unwrap_or_default();
-        if text.len() > MAX_EXPORT_BYTES {
-            text.clear();
-        }
+        let text = if status.is_success() {
+            read_export(response)?
+        } else {
+            String::new()
+        };
         Ok(ExportResponse { status, text })
     }
 }
@@ -122,5 +123,41 @@ impl OpenCodeClient {
     pub(super) fn for_test_export(usage_url: &str, export_url: &str, timeout: Duration) -> Self {
         Self::with_endpoints(usage_url, export_url, timeout)
             .expect("test OpenCode endpoints should be valid")
+    }
+}
+
+/// Bound the decoded stream even when the server omits Content-Length or uses compression.
+fn read_export(reader: impl Read) -> Result<String, OpenCodeError> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_EXPORT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| OpenCodeError::ConnectionFailed)?;
+    if bytes.len() > MAX_EXPORT_BYTES {
+        return Err(OpenCodeError::InvalidResponse);
+    }
+    String::from_utf8(bytes).map_err(|_| OpenCodeError::InvalidResponse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_reader_stops_after_the_first_excess_byte() {
+        let limit = MAX_EXPORT_BYTES as u64;
+        let mut body = std::io::repeat(b'x').take(limit * 2);
+        assert_eq!(read_export(&mut body), Err(OpenCodeError::InvalidResponse));
+        assert_eq!(body.limit(), limit - 1);
+        assert_eq!(
+            read_export(std::io::repeat(b'x').take(limit))
+                .unwrap()
+                .len(),
+            MAX_EXPORT_BYTES
+        );
+        assert_eq!(
+            read_export(&[0xff][..]),
+            Err(OpenCodeError::InvalidResponse)
+        );
     }
 }
