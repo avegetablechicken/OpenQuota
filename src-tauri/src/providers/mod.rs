@@ -176,6 +176,10 @@ pub trait UsageProvider: Send + Sync {
         None
     }
 
+    fn manual_refresh_only(&self) -> bool {
+        false
+    }
+
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         let snapshot = self.refresh()?;
         Ok(ProviderRefresh {

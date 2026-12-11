@@ -46,6 +46,15 @@ If the installed version cannot be determined, credential loading reports an err
 `OPENCODE_DATA_DIR` and `XDG_DATA_HOME` are respected
 when present.
 
+To use a Go workspace API key instead, set `OPENCODE_GO_API_KEY` in the environment used to launch
+OpenQuota; it takes priority over OpenCode's own login. The key is used for the account-wide Go
+meters.
+
+Local history works independently of sign-in. OpenQuota reads both generations of the OpenCode
+message database and counts migrated messages once. When the CLI's `OPENCODE_DB` override is set,
+OpenQuota reads that database (relative to the data directory unless absolute) for both history
+and v2 credentials instead of scanning the data directory.
+
 ## Troubleshooting
 
 - **OpenCode was not detected** — sign in to OpenCode Go or complete a local OpenCode session.

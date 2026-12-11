@@ -110,10 +110,14 @@ fn spawn_startup_credential_detection(
         }
         let watch = commands::settings::SettingsWatch::new(&settings);
         service
-            .refresh_enabled_with_progress(&outcome.newly_enabled_provider_ids, true, |state| {
-                watch.emit_if_changed(&app, &settings);
-                commands::usage::publish_refresh_progress(&app, &settings, state);
-            })
+            .refresh_enabled_with_progress(
+                &outcome.newly_enabled_provider_ids,
+                crate::service::RefreshReason::ProviderEnabled,
+                |state| {
+                    watch.emit_if_changed(&app, &settings);
+                    commands::usage::publish_refresh_progress(&app, &settings, state);
+                },
+            )
             .await;
         watch.emit_if_changed(&app, &settings);
         let state = service.state();

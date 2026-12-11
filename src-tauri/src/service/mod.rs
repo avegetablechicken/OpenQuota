@@ -27,6 +27,15 @@ use snapshot::{
 // before quarantining the synchronous provider worker.
 const PROVIDER_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Why a batch refresh runs. Providers that refresh only on demand skip every other reason; a
+/// scheduled refresh also respects freshness and failure backoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshReason {
+    Scheduled,
+    ProviderEnabled,
+    Manual,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageViewState {
@@ -595,16 +604,16 @@ impl ProviderService {
     async fn refresh_enabled(
         self: &Arc<Self>,
         provider_ids: &[String],
-        force: bool,
+        reason: RefreshReason,
     ) -> UsageViewState {
-        self.refresh_enabled_with_progress(provider_ids, force, |_| {})
+        self.refresh_enabled_with_progress(provider_ids, reason, |_| {})
             .await
     }
 
     pub async fn refresh_enabled_with_progress<F>(
         self: &Arc<Self>,
         provider_ids: &[String],
-        force: bool,
+        reason: RefreshReason,
         mut on_progress: F,
     ) -> UsageViewState
     where
@@ -613,16 +622,28 @@ impl ProviderService {
         let started = Instant::now();
         crate::app_info!(
             "refresh",
-            "batch start ({} providers, force={force})",
+            "batch start ({} providers, reason={reason:?})",
             provider_ids.len()
         );
         let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut scheduled = 0usize;
         for provider_id in provider_ids {
+            if reason != RefreshReason::Manual
+                && self
+                    .registry
+                    .runtime(provider_id)
+                    .is_some_and(|provider| provider.manual_refresh_only())
+            {
+                continue;
+            }
+            scheduled += 1;
             let service = self.clone();
             let provider_id = provider_id.clone();
             let completed_tx = completed_tx.clone();
             tauri::async_runtime::spawn(async move {
-                let state = service.refresh(&provider_id, force).await;
+                let state = service
+                    .refresh(&provider_id, reason != RefreshReason::Scheduled)
+                    .await;
                 let _ = completed_tx.send(state);
             });
         }
@@ -641,7 +662,7 @@ impl ProviderService {
             let current = self.state();
             on_progress(&current);
         }
-        failed += provider_ids.len().saturating_sub(completed);
+        failed += scheduled.saturating_sub(completed);
         crate::app_info!(
             "refresh",
             "batch end ({}ms, {succeeded} ok / {failed} failed)",
@@ -651,22 +672,26 @@ impl ProviderService {
     }
 
     #[cfg(test)]
-    async fn refresh_all(self: &Arc<Self>, provider_ids: &[String], force: bool) -> UsageViewState {
-        self.refresh_all_with_progress(provider_ids, force, |_| {})
+    async fn refresh_all(
+        self: &Arc<Self>,
+        provider_ids: &[String],
+        reason: RefreshReason,
+    ) -> UsageViewState {
+        self.refresh_all_with_progress(provider_ids, reason, |_| {})
             .await
     }
 
     pub async fn refresh_all_with_progress<F>(
         self: &Arc<Self>,
         provider_ids: &[String],
-        force: bool,
+        reason: RefreshReason,
         on_progress: F,
     ) -> UsageViewState
     where
         F: FnMut(&UsageViewState) + Send,
     {
         let previous = self.state();
-        self.refresh_enabled_with_progress(provider_ids, force, on_progress)
+        self.refresh_enabled_with_progress(provider_ids, reason, on_progress)
             .await;
         if let Ok(mut completed_at) = self.last_full_refresh_at.write() {
             *completed_at = Some(Utc::now());

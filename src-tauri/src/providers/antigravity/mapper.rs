@@ -3,9 +3,15 @@ use serde_json::Value;
 
 use crate::models::{QuotaFormat, QuotaWindow};
 
-const BUCKETS: [(&str, &str, &str, u64); 4] = [
+const BUCKETS: [(&str, &str, &str, u64); 5] = [
     ("gemini-5h", "geminiPro", "Session", 5 * 60 * 60),
     ("gemini-weekly", "geminiWeekly", "Weekly", 7 * 24 * 60 * 60),
+    (
+        "gemini-argon-wtu-weekly",
+        "argonWeekly",
+        "Argon Weekly",
+        7 * 24 * 60 * 60,
+    ),
     ("3p-5h", "claude", "Claude", 5 * 60 * 60),
     (
         "3p-weekly",
@@ -94,6 +100,68 @@ pub fn parse_quota_summary(
             })
             .collect(),
     )
+}
+
+/// The windows `agy usage --json` reports. A result that is not a successful usage report, names a
+/// window twice, gives a fraction outside 0..=1 or a window other than the bucket's own is rejected
+/// whole, so a partial or reshaped report never replaces a reading from another source.
+pub(super) fn parse_cli_usage(
+    bytes: &[u8],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<Vec<QuotaWindow>> {
+    let result: Value = serde_json::from_slice(bytes).ok()?;
+    if result["status"] != "SUCCESS" || result["command"]["name"] != "usage" {
+        return None;
+    }
+    let groups = result.pointer("/command/data/groups")?.as_array()?;
+    let mut windows: Vec<QuotaWindow> = Vec::new();
+    for group in groups {
+        for bucket in group.get("buckets")?.as_array()? {
+            let Some((_, quota_id, label, period_seconds)) = BUCKETS
+                .iter()
+                .find(|spec| Some(spec.0) == bucket["id"].as_str())
+            else {
+                continue;
+            };
+            if bucket["disabled"] == true {
+                continue;
+            }
+            let window = if *period_seconds == 5 * 60 * 60 {
+                "5h"
+            } else {
+                "weekly"
+            };
+            let remaining = bucket["remaining_fraction"].as_f64()?;
+            if !(0.0..=1.0).contains(&remaining)
+                || bucket["window"] != window
+                || windows.iter().any(|quota| quota.id == *quota_id)
+            {
+                return None;
+            }
+            // An unused window reports the epoch, or no time at all.
+            let reset = match bucket["reset_time"].as_str() {
+                Some(text) => Some(DateTime::parse_from_rfc3339(text).ok()?.to_utc())
+                    .filter(|date| date.timestamp() > 0),
+                None => None,
+            };
+            windows.push(QuotaWindow {
+                clock_offset_seconds: None,
+                id: (*quota_id).into(),
+                label: (*label).into(),
+                used_percent: used_percent_from_remaining(remaining),
+                resets_at: started_reset(remaining, reset, *period_seconds, now),
+                period_seconds: *period_seconds,
+                format: QuotaFormat::Percent,
+                used_value: None,
+                limit_value: None,
+                unit: None,
+                estimated: false,
+                source_note: None,
+            });
+        }
+    }
+    windows.sort_by_key(|quota| BUCKETS.iter().position(|spec| spec.1 == quota.id));
+    (!windows.is_empty()).then_some(windows)
 }
 
 pub fn parse_plan(value: &Value) -> Option<String> {
@@ -207,5 +275,35 @@ mod tests {
             parse_plan(&json!({"userStatus": {"userTier": {"name": "Google AI Pro"}}})).as_deref(),
             Some("Pro")
         );
+    }
+
+    #[test]
+    fn cli_usage_maps_enabled_windows_and_rejects_invalid_reports() {
+        let now = DateTime::parse_from_rfc3339("2026-12-01T07:00:00Z")
+            .unwrap()
+            .to_utc();
+        let mut report = json!({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.25,"reset_time":"2027-01-01T00:00:00Z"},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+            {"id":"gemini-argon-wtu-weekly","window":"weekly","remaining_fraction":0.5},
+            {"id":"3p-5h","disabled":true}, {"id":"future"}
+        ]}]}}});
+        let read = |input: &Value| parse_cli_usage(&serde_json::to_vec(input).unwrap(), now);
+        let windows = read(&report).unwrap();
+        let ids: Vec<_> = windows.iter().map(|quota| quota.id.as_str()).collect();
+        assert_eq!(ids, ["geminiPro", "geminiWeekly", "argonWeekly"]);
+        assert!(windows[0].resets_at.is_none());
+        assert_eq!(windows[1].used_percent, 75.0);
+        assert!(windows[1].resets_at.is_some());
+        assert_eq!(windows[2].period_seconds, 7 * 24 * 60 * 60);
+        report["command"]["data"]["groups"][0]["buckets"][0]["window"] = json!("5h");
+        assert!(read(&report).is_none());
+        report["command"]["data"]["groups"][0]["buckets"][0]["window"] = json!("weekly");
+        report["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] = json!(2);
+        assert!(read(&report).is_none());
+        report["command"]["data"]["groups"] = json!([]);
+        assert!(read(&report).is_none());
+        report["status"] = json!("ERROR");
+        assert!(read(&report).is_none());
     }
 }

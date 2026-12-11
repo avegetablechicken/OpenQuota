@@ -10,13 +10,14 @@ mod security_cli;
 
 pub(crate) use self::mapper::started_reset;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{env, path::PathBuf, sync::Arc, time::Duration};
 
 use chrono::Utc;
 use serde_json::{json, Value};
 use thiserror::Error;
 
 use crate::{
+    child_process::{background_command, output_with_timeout},
     models::{
         MetricDefinition, MetricSection, ProviderDefinition, ProviderSnapshot, UsageHistories,
         UsagePeriodSelection,
@@ -33,7 +34,7 @@ use self::{
     client::{AntigravityClient, CloudOutcome, CloudUserAgent, RefreshOutcome},
     discovery::discover,
     local_usage::{scan_local_usage, USAGE_SOURCE_NOTE},
-    mapper::{parse_plan, parse_quota_summary},
+    mapper::{parse_cli_usage, parse_plan, parse_quota_summary},
 };
 
 const QUOTA_SUMMARY_PATH: &str = "/v1internal:retrieveUserQuotaSummary";
@@ -69,6 +70,16 @@ pub(crate) fn definition() -> ProviderDefinition {
                 MetricSection::AlwaysVisible,
                 true,
                 "W",
+            ),
+            MetricDefinition::quota(
+                "antigravity.argonWeekly",
+                "Argon Weekly",
+                "argonWeekly",
+                false,
+                true,
+                MetricSection::OnDemand,
+                false,
+                "AW",
             ),
             MetricDefinition::quota(
                 "antigravity.claude",
@@ -174,6 +185,29 @@ impl AntigravityProvider {
     }
 
     fn refresh_quota(&self) -> Result<ProviderSnapshot, AntigravityError> {
+        // The Antigravity CLI reads the account's windows itself; the desktop server and the
+        // shared login are the fallback when it is missing or cannot answer.
+        if let Some(executable) = cli_path() {
+            match cli_quotas(&executable) {
+                Ok(quotas) => {
+                    let plan = discover()
+                        .and_then(|server| {
+                            self.client.call_language_server(&server, "GetUserStatus")
+                        })
+                        .as_ref()
+                        .and_then(parse_plan);
+                    return Ok(snapshot(plan, quotas));
+                }
+                Err(reason) => crate::app_warn!(
+                    "antigravity",
+                    "CLI quota check failed ({reason}); using local sources"
+                ),
+            }
+        }
+        self.refresh_quota_locally()
+    }
+
+    fn refresh_quota_locally(&self) -> Result<ProviderSnapshot, AntigravityError> {
         let local = discover().and_then(|server| {
             language_server_quotas(
                 |method| self.client.call_language_server(&server, method),
@@ -465,6 +499,58 @@ fn snapshot(plan: Option<String>, quotas: Vec<crate::models::QuotaWindow>) -> Pr
     }
 }
 
+/// The Antigravity CLI: its official install directory, the usual user and Homebrew directories,
+/// then absolute `PATH` entries, because GUI launches may not inherit the terminal's `PATH`.
+fn cli_path() -> Option<PathBuf> {
+    let mut directories = Vec::new();
+    #[cfg(windows)]
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        directories.push(PathBuf::from(local).join("agy/bin"));
+    }
+    #[cfg(unix)]
+    {
+        if let Some(home) = env::var_os("HOME") {
+            directories.push(PathBuf::from(home).join(".local/bin"));
+        }
+        directories.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
+    if let Some(path) = env::var_os("PATH") {
+        directories.extend(env::split_paths(&path).filter(|path| path.is_absolute()));
+    }
+    directories
+        .into_iter()
+        .map(|dir| dir.join(if cfg!(windows) { "agy.exe" } else { "agy" }))
+        .find(|path| {
+            let Ok(metadata) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            metadata.is_file()
+        })
+}
+
+/// The windows `agy usage --json` reports (Antigravity CLI 1.5.22 or later), or why it gave none.
+fn cli_quotas(
+    executable: &std::path::Path,
+) -> Result<Vec<crate::models::QuotaWindow>, &'static str> {
+    let mut command = background_command(executable.as_os_str());
+    command
+        .args(["usage", "--json"])
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    let output = output_with_timeout(&mut command, Duration::from_secs(30))
+        .map_err(|_| "the command did not complete")?;
+    if !output.status.success() {
+        return Err("the command failed; check the CLI version and sign-in");
+    }
+    parse_cli_usage(&output.stdout, Utc::now()).ok_or("no readable quota windows")
+}
+
 fn has_refresh_source(
     has_credentials: bool,
     local_server_available: impl FnOnce() -> bool,
@@ -495,9 +581,10 @@ impl crate::providers::UsageProvider for AntigravityProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
-        has_refresh_source(auth::has_local_credentials(self.login.as_ref()), || {
-            discover().is_some()
-        })
+        cli_path().is_some()
+            || has_refresh_source(auth::has_local_credentials(self.login.as_ref()), || {
+                discover().is_some()
+            })
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, crate::providers::ProviderError> {

@@ -769,7 +769,7 @@ mod characterization {
   },
   "yesterday": {
     "tokens": 2200,
-    "estimatedCostUsd": 0.00125,
+    "estimatedCostUsd": 0.001433,
     "costEstimated": true,
     "estimateComplete": true,
     "modelBreakdown": {
@@ -777,7 +777,7 @@ mod characterization {
         {
           "model": "kimi-k2-thinking",
           "totalTokens": 1100,
-          "costUsd": 0.00085
+          "costUsd": 0.001033
         },
         {
           "model": "moonshot-v1-8k",
@@ -791,7 +791,7 @@ mod characterization {
   },
   "last30Days": {
     "tokens": 24220,
-    "estimatedCostUsd": 0.011944999999999999,
+    "estimatedCostUsd": 0.012128,
     "costEstimated": true,
     "estimateComplete": false,
     "modelBreakdown": {
@@ -821,7 +821,7 @@ mod characterization {
             {
               "model": "kimi-k2-thinking",
               "totalTokens": 1100,
-              "costUsd": 0.00085
+              "costUsd": 0.001033
             },
             {
               "model": "moonshot-v1-8k",
@@ -858,7 +858,7 @@ mod characterization {
     {
       "date": "today-1",
       "tokens": 2200,
-      "estimatedCostUsd": 0.00125,
+      "estimatedCostUsd": 0.001433,
       "estimateComplete": true
     },
     {
@@ -1083,7 +1083,7 @@ mod characterization {
   "yesterday": null,
   "last30Days": {
     "tokens": 660,
-    "estimatedCostUsd": 0.000384,
+    "estimatedCostUsd": 0.000378,
     "costEstimated": true,
     "estimateComplete": true,
     "modelBreakdown": {
@@ -1091,7 +1091,7 @@ mod characterization {
         {
           "model": "glm-4.6",
           "totalTokens": 660,
-          "costUsd": 0.000384
+          "costUsd": 0.000378
         }
       ],
       "sourceNote": "test"
@@ -1102,7 +1102,7 @@ mod characterization {
     {
       "date": "today-3",
       "tokens": 660,
-      "estimatedCostUsd": 0.000384,
+      "estimatedCostUsd": 0.000378,
       "estimateComplete": true
     }
   ],

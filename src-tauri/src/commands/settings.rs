@@ -281,9 +281,13 @@ async fn save_app_settings_inner(
     drop(command_guard);
     if matches!(mode, SettingsSaveMode::Normal) && !newly_enabled.is_empty() {
         service
-            .refresh_enabled_with_progress(&newly_enabled, true, |state| {
-                publish_refresh_progress(&app, &settings_service, state);
-            })
+            .refresh_enabled_with_progress(
+                &newly_enabled,
+                crate::service::RefreshReason::ProviderEnabled,
+                |state| {
+                    publish_refresh_progress(&app, &settings_service, state);
+                },
+            )
             .await;
         let state = service.state();
         let _ = app.emit("usage-state", &state);
@@ -439,9 +443,13 @@ fn spawn_provider_reseed(
             return;
         }
         let usage_state = service
-            .refresh_enabled_with_progress(&refresh_provider_ids, true, |state| {
-                publish_refresh_progress(&app, &settings, state);
-            })
+            .refresh_enabled_with_progress(
+                &refresh_provider_ids,
+                crate::service::RefreshReason::ProviderEnabled,
+                |state| {
+                    publish_refresh_progress(&app, &settings, state);
+                },
+            )
             .await;
         let _ = app.emit("usage-state", &usage_state);
         finish_refresh(&app, &usage_state, &settings, &notifications);

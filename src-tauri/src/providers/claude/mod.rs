@@ -456,7 +456,7 @@ impl ClaudeProvider {
             return Err(ClaudeError::CredentialsChanged);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
-            let retry = retry_after.unwrap_or(5 * 60);
+            let retry = retry_after.unwrap_or(5 * 60).min(3600);
             if let Ok(mut until) = self.rate_limited_until.lock() {
                 *until = Some(now + Duration::seconds(retry as i64));
             }

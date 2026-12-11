@@ -1263,3 +1263,94 @@ fn members_without_usage_access_get_quotas_without_account_history() {
     assert!(snapshot.usage_histories.account.is_none());
     assert_eq!(snapshot.quotas.len(), 3);
 }
+
+#[test]
+fn v2_reads_hosted_totals_and_deduplicates_migrated_messages() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("opencode.db");
+    let connection = create_database(&path, false);
+    insert_message(
+        &connection,
+        "s",
+        "old",
+        timestamp(),
+        &exact_message("opencode-go", "model", 1.0, 80, 20),
+    );
+    connection.execute_batch("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)").unwrap();
+    let data = serde_json::json!({"model":{"id":"model","providerID":"opencode-go"},
+        "tokens":{"input":80,"output":20,"reasoning":0,"cache":{"read":0,"write":0}},"cost":1});
+    for (id, kind, provider, ts) in [
+        ("old", "assistant", "opencode-go", timestamp()),
+        ("new", "assistant", "opencode-go", timestamp()),
+        ("user", "user", "opencode-go", timestamp()),
+        ("local", "assistant", "other", timestamp()),
+        ("expired", "assistant", "opencode-go", 1),
+    ] {
+        let mut data = data.clone();
+        data["model"]["providerID"] = serde_json::json!(provider);
+        connection
+            .execute(
+                "INSERT INTO session_message VALUES (?1,'s',?2,?3,?4)",
+                params![id, kind, ts, data.to_string()],
+            )
+            .unwrap();
+    }
+    assert!(has_hosted_usage(&path).unwrap());
+    let day = scan(vec![path.clone()]).usage.today.unwrap();
+    assert_eq!(day.tokens, 200);
+    assert_eq!(day.estimated_cost_usd, Some(2.0));
+    connection.execute("DROP TABLE message", []).unwrap();
+    assert_eq!(scan(vec![path]).usage.today.unwrap().tokens, 200);
+}
+
+#[test]
+fn configured_go_key_takes_priority_over_opencode_login() {
+    let directory = tempdir().unwrap();
+    fs::write(
+        directory.path().join("auth.json"),
+        r#"{"opencode-go":{"type":"api","key":"login-key"}}"#,
+    )
+    .unwrap();
+    let mut provider = OpenCodeProvider::with_dependencies(
+        OpenCodePaths::for_data_directory(directory.path().to_path_buf()),
+        test_client("http://127.0.0.1:1"),
+        pricing_store(directory.path()),
+        now(),
+    );
+    assert_eq!(
+        provider.go_key().unwrap().as_deref().map(String::as_str),
+        Some("login-key")
+    );
+    provider.configured_go_key = Some(zeroize::Zeroizing::new("  workspace-key ".to_owned()));
+    assert_eq!(
+        provider.go_key().unwrap().as_deref().map(String::as_str),
+        Some("workspace-key")
+    );
+    provider.configured_go_key = Some(zeroize::Zeroizing::new(" ".to_owned()));
+    assert_eq!(
+        provider.go_key().unwrap().as_deref().map(String::as_str),
+        Some("login-key")
+    );
+}
+
+#[test]
+fn database_override_replaces_the_data_directory_scan() {
+    let directory = tempdir().unwrap();
+    fs::write(directory.path().join("opencode.db"), "").unwrap();
+    fs::write(directory.path().join("opencode-dev.db"), "").unwrap();
+    let paths = OpenCodePaths::for_data_directory(directory.path().to_path_buf());
+    assert_eq!(paths.database_files().unwrap().len(), 2);
+    assert_eq!(
+        paths
+            .clone()
+            .with_database_override("custom/state.db")
+            .database_files()
+            .unwrap(),
+        [directory.path().join("custom/state.db")]
+    );
+    assert!(paths
+        .with_database_override(":memory:")
+        .database_files()
+        .unwrap()
+        .is_empty());
+}

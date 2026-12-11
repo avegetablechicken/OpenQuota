@@ -263,22 +263,24 @@ fn metric_templates_match_the_supported_native_provider_defaults() {
         (
             super::Sub2ApiUpstream::Codex,
             crate::providers::codex::definition(),
-            "credits",
+            // Sub2API reports neither Codex credits nor a workspace's credit allocation.
+            &["credits", "creditLimit"][..],
         ),
         (
             super::Sub2ApiUpstream::Claude,
             crate::providers::claude::definition(),
-            "extra",
+            &["extra"][..],
         ),
         (
             super::Sub2ApiUpstream::Antigravity,
             crate::providers::antigravity::definition(),
-            "",
+            // Its quota groups carry the Gemini and third-party pools, not Argon.
+            &["argonWeekly"][..],
         ),
         (
             super::Sub2ApiUpstream::Grok,
             crate::providers::grok::definition(),
-            "payAsYouGo",
+            &["payAsYouGo"][..],
         ),
     ] {
         let template = metric_template("sub2api@2", upstream, super::Sub2ApiMode::Admin);
@@ -288,7 +290,7 @@ fn metric_templates_match_the_supported_native_provider_defaults() {
                 "geminiWeekly" => "weekly",
                 suffix => suffix,
             };
-            if suffix == unsupported {
+            if unsupported.contains(&suffix) {
                 continue;
             }
             assert!(

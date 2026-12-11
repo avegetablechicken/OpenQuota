@@ -35,7 +35,7 @@ impl CursorAuthState {
             .into_iter()
             .find_map(|path| load_sqlite_auth(&path));
         let keychain = load_keychain_auth();
-        Ok(select_auth_state(sqlite, keychain))
+        Ok(select_auth_state(sqlite, keychain, Utc::now()))
     }
 
     pub fn has_local_credentials() -> bool {
@@ -74,25 +74,37 @@ impl CursorAuthState {
     }
 }
 
+/// The desktop session, unless the agent's login should answer instead: for a free desktop
+/// workspace signed in to another account, or for the same account when the desktop token has
+/// expired and the agent's is still current.
 fn select_auth_state(
     sqlite: Option<(CursorAuthState, Option<String>)>,
     keychain: Option<CursorAuthState>,
+    now: DateTime<Utc>,
 ) -> Option<CursorAuthState> {
-    if let Some((sqlite, membership)) = sqlite {
-        let subjects_differ = token_subject(sqlite.access_token.as_deref()).is_some_and(|left| {
-            token_subject(
-                keychain
-                    .as_ref()
-                    .and_then(|auth| auth.access_token.as_deref()),
-            )
-            .is_some_and(|right| right != left)
-        });
-        if membership.as_deref() == Some("free") && subjects_differ {
-            return keychain;
-        }
+    let Some((sqlite, membership)) = sqlite else {
+        return keychain;
+    };
+    let Some(agent) = keychain else {
         return Some(sqlite);
+    };
+    if let (Some(left), Some(right)) = (
+        token_subject(sqlite.access_token.as_deref()),
+        token_subject(agent.access_token.as_deref()),
+    ) {
+        let expired = |auth: &CursorAuthState| {
+            auth.access_token
+                .as_deref()
+                .and_then(token_expiration)
+                .map(|expires| expires <= now)
+        };
+        let same_login_renewed =
+            left == right && expired(&sqlite) == Some(true) && expired(&agent) == Some(false);
+        if same_login_renewed || (left != right && membership.as_deref() == Some("free")) {
+            return Some(agent);
+        }
     }
-    keychain
+    Some(sqlite)
 }
 
 fn load_sqlite_auth(path: &Path) -> Option<(CursorAuthState, Option<String>)> {
@@ -252,6 +264,47 @@ mod tests {
         }
     }
 
+    fn now() -> DateTime<Utc> {
+        Utc.timestamp_opt(50, 0).unwrap()
+    }
+
+    #[test]
+    fn renewed_agent_login_wins_only_for_the_same_account() {
+        let now = Utc.timestamp_opt(200, 0).unwrap();
+        let pick = |membership: &str, desktop_expiry, agent_subject, agent_expiry| {
+            let desktop = state(
+                CursorAuthSource::Sqlite("db".into()),
+                &jwt("auth0|owner", desktop_expiry),
+            );
+            let agent = state(
+                CursorAuthSource::Keychain {
+                    account: String::new(),
+                },
+                &jwt(agent_subject, agent_expiry),
+            );
+            select_auth_state(Some((desktop, Some(membership.into()))), Some(agent), now)
+                .unwrap()
+                .access_token
+                .unwrap()
+        };
+        assert_eq!(
+            pick("enterprise", 100, "auth0|owner", 300),
+            jwt("auth0|owner", 300)
+        );
+        assert_eq!(
+            pick("enterprise", 100, "auth0|other", 300),
+            jwt("auth0|owner", 100)
+        );
+        assert_eq!(
+            pick("pro", 250, "auth0|owner", 300),
+            jwt("auth0|owner", 250)
+        );
+        assert_eq!(
+            pick("free", 250, "auth0|other", 300),
+            jwt("auth0|other", 300)
+        );
+    }
+
     #[test]
     fn free_sqlite_workspace_prefers_different_agent_subject() {
         let sqlite = state(
@@ -264,7 +317,8 @@ mod tests {
             },
             &jwt("auth0|pro", 100),
         );
-        let selected = select_auth_state(Some((sqlite, Some("free".into()))), Some(keychain));
+        let selected =
+            select_auth_state(Some((sqlite, Some("free".into()))), Some(keychain), now());
         assert!(matches!(
             selected.unwrap().source,
             CursorAuthSource::Keychain { .. }
@@ -283,7 +337,7 @@ mod tests {
             },
             &jwt("auth0|other", 100),
         );
-        let selected = select_auth_state(Some((sqlite, Some("pro".into()))), Some(keychain));
+        let selected = select_auth_state(Some((sqlite, Some("pro".into()))), Some(keychain), now());
         assert!(matches!(
             selected.unwrap().source,
             CursorAuthSource::Sqlite(_)

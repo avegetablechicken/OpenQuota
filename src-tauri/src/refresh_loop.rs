@@ -28,10 +28,14 @@ pub fn spawn(
             if !provider_ids.is_empty() {
                 let watch = SettingsWatch::new(&settings);
                 let state = service
-                    .refresh_all_with_progress(&provider_ids, false, |state| {
-                        watch.emit_if_changed(&app, &settings);
-                        publish_refresh_progress(&app, &settings, state);
-                    })
+                    .refresh_all_with_progress(
+                        &provider_ids,
+                        crate::service::RefreshReason::Scheduled,
+                        |state| {
+                            watch.emit_if_changed(&app, &settings);
+                            publish_refresh_progress(&app, &settings, state);
+                        },
+                    )
                     .await;
                 interval = Duration::from_secs(state.refresh_interval_seconds);
                 watch.emit_if_changed(&app, &settings);

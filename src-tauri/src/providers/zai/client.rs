@@ -5,10 +5,29 @@ use serde_json::Value;
 
 use super::ZaiError;
 
-const SUBSCRIPTION_URL: &str = "https://api.z.ai/api/biz/subscription/list";
-const QUOTA_URL: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
-const ZAI_LEGACY_USAGE_URL: &str = "https://api.z.ai/api/monitor/usage/model-usage";
-const ZAI_CREDIT_USAGE_URL: &str = "https://api.z.ai/api/monitor/credit-usage/usage-detail";
+/// The platform an API key belongs to: Z.ai, or BigModel in China (`OPENQUOTA_ZAI_REGION=cn`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    Global,
+    China,
+}
+
+impl Region {
+    fn configured(region: Option<&str>) -> Result<Self, ZaiError> {
+        match region.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "" | "global" => Ok(Self::Global),
+            "cn" => Ok(Self::China),
+            _ => Err(ZaiError::InvalidRegion),
+        }
+    }
+
+    fn base(self) -> &'static str {
+        match self {
+            Self::Global => "https://api.z.ai",
+            Self::China => "https://open.bigmodel.cn",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum AccountUsageKind {
@@ -24,6 +43,8 @@ pub struct ZaiResponse {
 
 pub struct ZaiClient {
     client: crate::http_client::ProviderClient,
+    /// An invalid configured region fails each request, not the app's startup.
+    region: Result<Region, ZaiError>,
     subscription_url: String,
     quota_url: String,
     legacy_usage_url: String,
@@ -32,16 +53,20 @@ pub struct ZaiClient {
 
 impl ZaiClient {
     pub fn new() -> Result<Self, ZaiError> {
+        let region = Region::configured(std::env::var("OPENQUOTA_ZAI_REGION").ok().as_deref());
+        let base = region.unwrap_or(Region::Global).base();
         Self::with_endpoints(
-            SUBSCRIPTION_URL,
-            QUOTA_URL,
-            ZAI_LEGACY_USAGE_URL,
-            ZAI_CREDIT_USAGE_URL,
+            region,
+            &format!("{base}/api/biz/subscription/list"),
+            &format!("{base}/api/monitor/usage/quota/limit"),
+            &format!("{base}/api/monitor/usage/model-usage"),
+            &format!("{base}/api/monitor/credit-usage/usage-detail"),
             Duration::from_secs(15),
         )
     }
 
     fn with_endpoints(
+        region: Result<Region, ZaiError>,
         subscription_url: &str,
         quota_url: &str,
         legacy_usage_url: &str,
@@ -57,6 +82,7 @@ impl ZaiClient {
         .map_err(|_| ZaiError::ConnectionFailed)?;
         Ok(Self {
             client,
+            region,
             subscription_url: subscription_url.to_owned(),
             quota_url: quota_url.to_owned(),
             legacy_usage_url: legacy_usage_url.to_owned(),
@@ -94,25 +120,30 @@ impl ZaiClient {
                 query.append_pair("usageType", "MODEL");
             }
         }
-        let request = self
-            .client
-            .current()
-            .map_err(|_| ZaiError::ConnectionFailed)?
-            .get(url)
-            .bearer_auth(api_key)
-            .header("Accept", "application/json");
-        self.send(request, endpoint)
+        self.send(self.get(url, api_key)?, endpoint)
     }
 
     fn fetch(&self, url: &str, api_key: &str, endpoint: &str) -> Result<ZaiResponse, ZaiError> {
+        self.send(self.get(url, api_key)?, endpoint)
+    }
+
+    /// A GET authorized as the key's platform expects: BigModel takes the bare key.
+    fn get(
+        &self,
+        url: impl reqwest::IntoUrl,
+        api_key: &str,
+    ) -> Result<reqwest::blocking::RequestBuilder, ZaiError> {
+        let region = self.region?;
         let request = self
             .client
             .current()
             .map_err(|_| ZaiError::ConnectionFailed)?
-            .get(url)
-            .bearer_auth(api_key)
-            .header("Accept", "application/json");
-        self.send(request, endpoint)
+            .get(url);
+        let request = match region {
+            Region::Global => request.bearer_auth(api_key),
+            Region::China => request.header(reqwest::header::AUTHORIZATION, api_key),
+        };
+        Ok(request.header("Accept", "application/json"))
     }
 
     fn send(
@@ -148,6 +179,7 @@ impl ZaiClient {
         timeout: Duration,
     ) -> Self {
         Self::with_endpoints(
+            Ok(Region::Global),
             subscription_url,
             quota_url,
             legacy_usage_url,
@@ -155,5 +187,40 @@ impl ZaiClient {
             timeout,
         )
         .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{Region, ZaiClient};
+    use crate::providers::zai::ZaiError;
+
+    #[test]
+    fn provider_keys_are_scoped_to_one_selected_region() {
+        assert_eq!(Region::configured(None).unwrap().base(), "https://api.z.ai");
+        assert_eq!(
+            Region::configured(Some(" CN ")).unwrap().base(),
+            "https://open.bigmodel.cn"
+        );
+        assert!(Region::configured(Some("https://example.com")).is_err());
+    }
+
+    #[test]
+    fn an_invalid_region_fails_requests_without_sending_them() {
+        let client = ZaiClient::with_endpoints(
+            Err(ZaiError::InvalidRegion),
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:1",
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(
+            client.fetch_quota("key").unwrap_err(),
+            ZaiError::InvalidRegion
+        );
     }
 }

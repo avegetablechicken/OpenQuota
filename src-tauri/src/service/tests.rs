@@ -12,7 +12,7 @@ use tempfile::tempdir;
 
 use super::{
     merge_refresh_result, refresh_interval_for, usage_data_changed, validate_snapshot,
-    ProviderService, UsageViewState, PROVIDER_REFRESH_TIMEOUT,
+    ProviderService, RefreshReason, UsageViewState, PROVIDER_REFRESH_TIMEOUT,
 };
 use crate::{
     models::{
@@ -427,6 +427,10 @@ impl UsageProvider for SlowProvider {
 
     fn has_local_credentials(&self) -> bool {
         true
+    }
+
+    fn manual_refresh_only(&self) -> bool {
+        self.id == "antigravity"
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
@@ -1285,17 +1289,24 @@ fn enabled_providers_refresh_in_parallel() {
     let registry = Arc::new(ProviderRegistry::new(providers).unwrap());
     let service = Arc::new(ProviderService::new(registry, storage));
 
-    tauri::async_runtime::block_on(
-        service.refresh_enabled(&["claude".into(), "antigravity".into()], true),
-    );
+    tauri::async_runtime::block_on(service.refresh_enabled(
+        &["claude".into(), "antigravity".into()],
+        RefreshReason::Manual,
+    ));
 
     assert_eq!(maximum.load(Ordering::SeqCst), 2);
     assert!(service.state().last_full_refresh_at.is_none());
 
-    let completed = tauri::async_runtime::block_on(
-        service.refresh_all(&["claude".into(), "antigravity".into()], true),
-    );
+    let completed = tauri::async_runtime::block_on(service.refresh_all(
+        &["claude".into(), "antigravity".into()],
+        RefreshReason::Manual,
+    ));
     assert!(completed.last_full_refresh_at.is_some());
+    let before = calls.load(Ordering::SeqCst);
+    for reason in [RefreshReason::ProviderEnabled, RefreshReason::Scheduled] {
+        tauri::async_runtime::block_on(service.refresh_all(&["antigravity".into()], reason));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), before);
 }
 
 #[test]
@@ -1638,7 +1649,7 @@ fn progress_reports_every_provider_completion() {
 
     let final_state = tauri::async_runtime::block_on(service.refresh_enabled_with_progress(
         &["slow".into(), "fast".into()],
-        true,
+        RefreshReason::Manual,
         move |state| {
             observed.lock().unwrap().push(state.clone());
         },

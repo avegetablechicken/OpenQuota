@@ -1242,7 +1242,7 @@ mod characterization {
   "yesterday": null,
   "last30Days": {
     "tokens": 660,
-    "estimatedCostUsd": 0.000384,
+    "estimatedCostUsd": 0.000378,
     "costEstimated": true,
     "estimateComplete": true,
     "modelBreakdown": {
@@ -1250,7 +1250,7 @@ mod characterization {
         {
           "model": "glm-4.6",
           "totalTokens": 660,
-          "costUsd": 0.000384
+          "costUsd": 0.000378
         }
       ],
       "sourceNote": "test"
@@ -1261,7 +1261,7 @@ mod characterization {
     {
       "date": "today-3",
       "tokens": 660,
-      "estimatedCostUsd": 0.000384,
+      "estimatedCostUsd": 0.000378,
       "estimateComplete": true
     }
   ],

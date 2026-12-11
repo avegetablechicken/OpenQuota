@@ -36,8 +36,12 @@ pub struct Handlers {
     pub press: Box<dyn Fn() + Send>,
     /// The expanded interface session began: show the window, told whether a
     /// click on the item rather than keyboard navigation began it.
+    // Only the app's own session handling reads these; tray-icon 0.25.1 and later handles
+    // the session itself (see build.rs).
+    #[cfg_attr(not(tray_icon_attached_menu), allow(dead_code))]
     pub begin: Box<dyn Fn(bool) + Send>,
     /// The session ended: hide the popup.
+    #[cfg_attr(not(tray_icon_attached_menu), allow(dead_code))]
     pub end: Box<dyn Fn() + Send>,
 }
 

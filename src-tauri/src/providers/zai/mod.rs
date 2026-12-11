@@ -109,13 +109,17 @@ pub(crate) fn definition() -> ProviderDefinition {
     }
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
 pub(super) enum ZaiError {
     #[error(
         "Add a Z.ai API key in Customize, set ZAI_API_KEY, ZHIPUAI_API_KEY, or GLM_API_KEY, or configure ~/.config/openquota/zai.json."
     )]
     MissingKey,
-    #[error("The Z.ai API key is invalid. Check it at z.ai/manage-apikey/apikey-list.")]
+    #[error("Set OPENQUOTA_ZAI_REGION to global or cn and restart OpenQuota.")]
+    InvalidRegion,
+    #[error(
+        "The GLM Coding Plan API key is invalid in this region. Check your key and selected region."
+    )]
     InvalidKey,
     #[error("Could not reach Z.ai. Check your internet connection.")]
     ConnectionFailed,
@@ -123,7 +127,7 @@ pub(super) enum ZaiError {
     InvalidResponse,
     #[error("Z.ai request failed (HTTP {0}).")]
     RequestFailed(u16),
-    #[error("No active GLM Coding Plan. Subscribe at z.ai/subscribe to view usage.")]
+    #[error("No active GLM Coding Plan in the selected region.")]
     NoCodingPlan,
     #[error("The Z.ai API key could not be read or updated.")]
     CredentialStorage,
@@ -141,6 +145,7 @@ impl From<ZaiError> for ProviderError {
                 ProviderErrorKind::InvalidResponse
             }
             ZaiError::CredentialStorage => ProviderErrorKind::CredentialStorage,
+            ZaiError::InvalidRegion => ProviderErrorKind::LocalData,
         };
         ProviderError::new(kind, error.to_string())
     }

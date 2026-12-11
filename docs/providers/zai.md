@@ -19,6 +19,10 @@ Add a Z.ai API key from **Customize** in OpenQuota. Saved keys are kept in the o
 credential store. OpenQuota also checks `ZAI_API_KEY`, `ZHIPUAI_API_KEY`, `GLM_API_KEY`,
 `~/.config/openquota/zai.json`, and `~/.config/zai/key.json`; a key saved in the app takes priority.
 
+For a BigModel China account, set `OPENQUOTA_ZAI_REGION=cn` in the environment used to launch
+OpenQuota, then restart it. All requests go to `open.bigmodel.cn`, with the key sent as BigModel expects. The default region is
+`global`, which uses `api.z.ai`.
+
 The key must belong to an account with an active GLM Coding Plan.
 
 OpenQuota reads account usage history with the same API key. Legacy token plans use Z.ai's model

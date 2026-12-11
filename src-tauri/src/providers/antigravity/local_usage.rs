@@ -1256,7 +1256,7 @@ mod tests {
   "yesterday": null,
   "last30Days": {
     "tokens": 660,
-    "estimatedCostUsd": 0.000384,
+    "estimatedCostUsd": 0.000378,
     "costEstimated": true,
     "estimateComplete": true,
     "modelBreakdown": {
@@ -1264,7 +1264,7 @@ mod tests {
         {
           "model": "glm-4.6",
           "totalTokens": 660,
-          "costUsd": 0.000384
+          "costUsd": 0.000378
         }
       ],
       "sourceNote": "test"
@@ -1275,7 +1275,7 @@ mod tests {
     {
       "date": "today-3",
       "tokens": 660,
-      "estimatedCostUsd": 0.000384,
+      "estimatedCostUsd": 0.000378,
       "estimateComplete": true
     }
   ],

@@ -148,6 +148,8 @@ impl From<OpenCodeError> for ProviderError {
 
 pub struct OpenCodeProvider {
     paths: OpenCodePaths,
+    /// `OPENCODE_GO_API_KEY`: a Go workspace key that takes priority over OpenCode's own login.
+    configured_go_key: Option<zeroize::Zeroizing<String>>,
     scanner: OpenCodeUsageScanner,
     client: Result<OpenCodeClient, OpenCodeError>,
     pricing: Arc<PricingStore>,
@@ -158,6 +160,9 @@ impl OpenCodeProvider {
     pub fn new(pricing: Arc<PricingStore>) -> Self {
         let paths = OpenCodePaths::new();
         Self {
+            configured_go_key: std::env::var("OPENCODE_GO_API_KEY")
+                .ok()
+                .map(zeroize::Zeroizing::new),
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
             client: OpenCodeClient::new(),
@@ -174,6 +179,7 @@ impl OpenCodeProvider {
         now: DateTime<Utc>,
     ) -> Self {
         Self {
+            configured_go_key: None,
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
             client: Ok(client),
@@ -182,10 +188,19 @@ impl OpenCodeProvider {
         }
     }
 
+    fn go_key(&self) -> Result<Option<zeroize::Zeroizing<String>>, OpenCodeError> {
+        if let Some(value) = &self.configured_go_key {
+            if !value.trim().is_empty() {
+                return Ok(Some(zeroize::Zeroizing::new(value.trim().to_owned())));
+            }
+        }
+        self.paths.go_api_key()
+    }
+
     /// The snapshot, and whether its account history could not be read (so the cached one stays).
     fn refresh_snapshot(&self) -> Result<(ProviderSnapshot, bool), OpenCodeError> {
         let now = (self.now)();
-        let Some(key) = self.paths.go_api_key()? else {
+        let Some(key) = self.go_key()? else {
             if self.paths.database_files()?.is_empty() {
                 return Err(OpenCodeError::NotDetected);
             }
@@ -271,7 +286,7 @@ impl UsageProvider for OpenCodeProvider {
     }
 
     fn has_local_credentials(&self) -> bool {
-        match self.paths.go_api_key() {
+        match self.go_key() {
             Ok(Some(_)) | Err(OpenCodeError::CredentialsUnreadable) => true,
             Ok(None) | Err(_) => self.scanner.has_hosted_usage(),
         }

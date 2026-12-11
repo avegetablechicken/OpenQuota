@@ -3,12 +3,11 @@
 OpenQuota tracks the shared Gemini and Claude quota pools reported by Antigravity, along with
 local token usage and API-equivalent spend estimated from Antigravity's local session transcripts.
 
-## What it tracks
-
 | Metric        | Meaning                                                      |
 | ------------- | ------------------------------------------------------------ |
 | Session       | Shared Gemini pool in the rolling 5-hour window              |
 | Weekly        | Shared Gemini pool in the weekly window                      |
+| Argon Weekly  | Gemini Argon pool in the weekly window, when reported        |
 | Claude        | Shared non-Gemini pool in the rolling 5-hour window          |
 | Claude Weekly | Shared non-Gemini pool in the weekly window                  |
 | Trend         | 30-day local usage sparkline from Antigravity transcripts    |
@@ -22,6 +21,18 @@ The Session and Claude five-hour pools start on first use. Until then the dashbo
 and **Not started** instead of a reset countdown, and the menu bar omits the value.
 Weekly windows retain their reported reset time even at 100% remaining. Display rules are shared
 with the other cards; Antigravity does not introduce separate status labels or percentage formatting.
+
+## Quota source
+
+When Antigravity CLI 1.5.22 or later is installed, OpenQuota reads the quota windows from
+`agy usage --json` first. It looks for `agy` in the official install directory
+(`%LOCALAPPDATA%\agy\bin` on Windows, `~/.local/bin` elsewhere), the Homebrew directories and
+the absolute entries of `PATH`, and runs it with automatic updates disabled. Run the command in a
+terminal to see the CLI's own sign-in or version message.
+
+When the CLI is missing, fails, or reports no readable windows, OpenQuota falls back to a running
+Antigravity language server and the shared sign-in described below. The plan name comes from a
+running language server when one is available.
 
 ## Sign-in and local data
 

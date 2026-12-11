@@ -85,10 +85,14 @@ pub async fn refresh_usage(
 ) -> Result<UsageViewState, ()> {
     let watch = SettingsWatch::new(&settings);
     let state = service
-        .refresh_all_with_progress(&settings.enabled_provider_ids(), true, |state| {
-            watch.emit_if_changed(&app, &settings);
-            publish_refresh_progress(&app, &settings, state);
-        })
+        .refresh_all_with_progress(
+            &settings.enabled_provider_ids(),
+            crate::service::RefreshReason::Manual,
+            |state| {
+                watch.emit_if_changed(&app, &settings);
+                publish_refresh_progress(&app, &settings, state);
+            },
+        )
         .await;
     watch.emit_if_changed(&app, &settings);
     let _ = app.emit("usage-state", &state);

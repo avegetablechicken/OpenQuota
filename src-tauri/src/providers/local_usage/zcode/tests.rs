@@ -470,7 +470,7 @@ mod characterization {
 {
   "today": {
     "tokens": 4400,
-    "estimatedCostUsd": 0.0023575000000000002,
+    "estimatedCostUsd": 0.00235,
     "costEstimated": true,
     "estimateComplete": true,
     "modelBreakdown": {
@@ -478,7 +478,7 @@ mod characterization {
         {
           "model": "glm-4.6",
           "totalTokens": 4400,
-          "costUsd": 0.0023575000000000002
+          "costUsd": 0.00235
         }
       ],
       "sourceNote": "test"
@@ -519,7 +519,7 @@ mod characterization {
   },
   "last30Days": {
     "tokens": 5720,
-    "estimatedCostUsd": 0.0024215,
+    "estimatedCostUsd": 0.002413,
     "costEstimated": true,
     "estimateComplete": false,
     "modelBreakdown": {
@@ -527,7 +527,7 @@ mod characterization {
         {
           "model": "glm-4.6",
           "totalTokens": 4510,
-          "costUsd": 0.0024215
+          "costUsd": 0.002413
         },
         {
           "model": "glm-99-unreleased",
@@ -558,7 +558,7 @@ mod characterization {
     {
       "date": "today-0",
       "tokens": 4400,
-      "estimatedCostUsd": 0.0023575000000000002,
+      "estimatedCostUsd": 0.00235,
       "estimateComplete": true
     },
     {
@@ -570,7 +570,7 @@ mod characterization {
     {
       "date": "today-29",
       "tokens": 110,
-      "estimatedCostUsd": 0.000064,
+      "estimatedCostUsd": 0.000063,
       "estimateComplete": true
     }
   ],
@@ -938,7 +938,7 @@ mod characterization {
 {
   "today": {
     "tokens": 4400,
-    "estimatedCostUsd": 0.0023575000000000002,
+    "estimatedCostUsd": 0.00235,
     "costEstimated": true,
     "estimateComplete": true,
     "modelBreakdown": {
@@ -946,7 +946,7 @@ mod characterization {
         {
           "model": "glm-4.6",
           "totalTokens": 4400,
-          "costUsd": 0.0023575000000000002
+          "costUsd": 0.00235
         }
       ],
       "sourceNote": "test"
@@ -987,7 +987,7 @@ mod characterization {
   },
   "last30Days": {
     "tokens": 5720,
-    "estimatedCostUsd": 0.0024215,
+    "estimatedCostUsd": 0.002413,
     "costEstimated": true,
     "estimateComplete": false,
     "modelBreakdown": {
@@ -995,7 +995,7 @@ mod characterization {
         {
           "model": "glm-4.6",
           "totalTokens": 4510,
-          "costUsd": 0.0024215
+          "costUsd": 0.002413
         },
         {
           "model": "glm-99-unreleased",
@@ -1026,7 +1026,7 @@ mod characterization {
     {
       "date": "today-0",
       "tokens": 4400,
-      "estimatedCostUsd": 0.0023575000000000002,
+      "estimatedCostUsd": 0.00235,
       "estimateComplete": true
     },
     {
@@ -1038,7 +1038,7 @@ mod characterization {
     {
       "date": "today-29",
       "tokens": 110,
-      "estimatedCostUsd": 0.000064,
+      "estimatedCostUsd": 0.000063,
       "estimateComplete": true
     }
   ],

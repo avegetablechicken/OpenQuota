@@ -17,6 +17,9 @@ const MAX_AUTH_FILE_BYTES: u64 = 1024 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) struct OpenCodePaths {
     data_directory: PathBuf,
+    /// The CLI's `OPENCODE_DB`: one database in place of the data directory's, relative to it
+    /// unless absolute; `:memory:` keeps none on disk.
+    database_override: Option<PathBuf>,
     #[cfg(test)]
     test_major_version: Option<u64>,
 }
@@ -25,6 +28,9 @@ impl OpenCodePaths {
     pub(crate) fn new() -> Self {
         Self {
             data_directory: data_directory(|name| std::env::var(name).ok(), &home_directory()),
+            database_override: std::env::var_os("OPENCODE_DB")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
             #[cfg(test)]
             test_major_version: None,
         }
@@ -34,12 +40,31 @@ impl OpenCodePaths {
     pub(crate) fn for_data_directory(data_directory: PathBuf) -> Self {
         Self {
             data_directory,
+            database_override: None,
             test_major_version: Some(1),
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_database_override(mut self, database: impl Into<PathBuf>) -> Self {
+        self.database_override = Some(database.into());
+        self
+    }
+
     pub(crate) fn database_files(&self) -> Result<Vec<PathBuf>, OpenCodeError> {
-        database_files(&self.data_directory)
+        match &self.database_override {
+            Some(_) => Ok(self.primary_database().into_iter().collect()),
+            None => database_files(&self.data_directory),
+        }
+    }
+
+    /// The database the CLI keeps its credentials in, or None for an in-memory one.
+    fn primary_database(&self) -> Option<PathBuf> {
+        match &self.database_override {
+            Some(path) if path == Path::new(":memory:") => None,
+            Some(path) => Some(self.data_directory.join(path)),
+            None => Some(self.data_directory.join("opencode.db")),
+        }
     }
 
     pub(crate) fn go_api_key(&self) -> Result<Option<Zeroizing<String>>, OpenCodeError> {
@@ -64,10 +89,12 @@ impl OpenCodePaths {
     }
 
     fn has_credential_files(&self) -> Result<bool, OpenCodeError> {
-        for name in ["opencode.db", "auth.json"] {
-            if self
-                .data_directory
-                .join(name)
+        for path in self
+            .primary_database()
+            .into_iter()
+            .chain([self.data_directory.join("auth.json")])
+        {
+            if path
                 .try_exists()
                 .map_err(|_| OpenCodeError::CredentialsUnreadable)?
             {
@@ -78,7 +105,9 @@ impl OpenCodePaths {
     }
 
     fn database_go_api_key(&self) -> Result<Option<Zeroizing<String>>, OpenCodeError> {
-        let database_path = self.data_directory.join("opencode.db");
+        let Some(database_path) = self.primary_database() else {
+            return Ok(None);
+        };
         if !database_path
             .try_exists()
             .map_err(|_| OpenCodeError::CredentialsUnreadable)?
