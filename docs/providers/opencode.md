@@ -30,8 +30,10 @@ its costs are the ones OpenCode reports. Only OpenCode-hosted rows (Go and Zen) 
 requests through your own Claude, Codex or other subscriptions belong on those cards. The export
 counts whole UTC days, so each day is shown on its UTC date.
 
-If the export cannot be read, the quotas still refresh and the last account history stays on
-screen. Members of a shared workspace who cannot read its usage see no account history.
+If the export cannot be read, the quotas still refresh and OpenQuota keeps the last history
+for the same Go key. Switching or rotating keys starts a separate reading. OpenQuota checks a
+digest of the key before reusing cached account data. Device history remains available across
+key changes. Members of a shared workspace who cannot read its usage see no account history.
 
 The Session window starts on first use. Until then the dashboard shows 0% used and **Not started**
 instead of a reset countdown, and the menu bar omits the value.

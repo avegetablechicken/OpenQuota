@@ -1074,15 +1074,22 @@ fn service_refresh(
     provider: OpenCodeProvider,
     directory: &Path,
 ) -> crate::models::ProviderViewState {
+    let service = service_for(provider, directory);
+    tauri::async_runtime::block_on(service.refresh("opencode", true))
+}
+
+fn service_for(
+    provider: OpenCodeProvider,
+    directory: &Path,
+) -> Arc<crate::service::ProviderService> {
     let storage =
         Arc::new(crate::storage::Storage::open(&directory.join("openquota-state.db")).unwrap());
-    let service = Arc::new(crate::service::ProviderService::new(
+    Arc::new(crate::service::ProviderService::new(
         Arc::new(crate::providers::ProviderRegistry::single_for_test(
             Arc::new(provider),
         )),
         storage,
-    ));
-    tauri::async_runtime::block_on(service.refresh("opencode", true))
+    ))
 }
 
 #[test]
@@ -1242,23 +1249,24 @@ fn failed_account_history_keeps_the_previous_one_and_the_quotas() {
 #[test]
 fn unreadable_export_bodies_count_as_failed_history() {
     let directory = tempdir().unwrap();
-    let (snapshot, history_failed) = go_key_provider(directory.path(), 200, "<html>sign in</html>")
-        .refresh_snapshot()
+    let refresh = go_key_provider(directory.path(), 200, "<html>sign in</html>")
+        .refresh_for_service()
         .unwrap();
 
-    assert!(history_failed);
+    let snapshot = refresh.snapshot;
+    assert!(refresh.keep_previous_history);
     assert!(snapshot.usage_histories.account.is_none());
 }
 
 #[test]
 fn members_without_usage_access_get_quotas_without_account_history() {
     let directory = tempdir().unwrap();
-    let (snapshot, history_failed) =
-        go_key_provider(directory.path(), 403, r#"{"error":"forbidden"}"#)
-            .refresh_snapshot()
-            .unwrap();
+    let refresh = go_key_provider(directory.path(), 403, r#"{"error":"forbidden"}"#)
+        .refresh_for_service()
+        .unwrap();
 
-    assert!(!history_failed);
+    let snapshot = refresh.snapshot;
+    assert!(!refresh.keep_previous_history);
     assert!(snapshot.warnings.is_empty());
     assert!(snapshot.usage_histories.account.is_none());
     assert_eq!(snapshot.quotas.len(), 3);
@@ -1416,4 +1424,62 @@ fn preserve_v2_model() {
         panic!()
     };
     assert_eq!(data.records[0].model, "priced-model");
+}
+
+#[test]
+fn failed_export_after_workspace_change() {
+    let dir = tempdir().unwrap();
+    let mut one = go_key_provider(dir.path(), 200, &usage_export());
+    one.configured_go_key = Some(zeroize::Zeroizing::new("workspace-A".into()));
+    let first = service_refresh(one, dir.path())
+        .snapshot
+        .unwrap()
+        .usage_histories
+        .account
+        .unwrap();
+    let mut two = go_key_provider(dir.path(), 500, "{}");
+    two.configured_go_key = Some(zeroize::Zeroizing::new("workspace-B".into()));
+    let service = service_for(two, dir.path());
+    let startup = service.state().providers["opencode"]
+        .snapshot
+        .clone()
+        .unwrap();
+    assert!(startup.usage_histories.account.is_none());
+    assert!(startup.usage_histories.local_device.is_some());
+    let next = tauri::async_runtime::block_on(service.refresh("opencode", true))
+        .snapshot
+        .unwrap();
+    assert_eq!(next.quotas.len(), 3);
+    assert!(first.today.is_some());
+    assert!(
+        next.usage_histories.account.is_none(),
+        "workspace B received history from A"
+    );
+}
+
+#[test]
+fn failed_quota_after_cli_login_switch_keeps_only_device_usage() {
+    let dir = tempdir().unwrap();
+    let provider = go_key_provider(dir.path(), 200, &usage_export());
+    let service = service_for(provider, dir.path());
+    let refresh = || tauri::async_runtime::block_on(service.refresh("opencode", true));
+    assert!(refresh()
+        .snapshot
+        .unwrap()
+        .usage_histories
+        .account
+        .is_some());
+
+    // The one-shot quota server has closed. A new login must not inherit the old view.
+    fs::write(
+        dir.path().join("auth.json"),
+        r#"{"opencode-go":{"type":"api","key":"another-key"}}"#,
+    )
+    .unwrap();
+    let failed = refresh();
+    assert_eq!(failed.error_kind, Some(ProviderErrorKind::Network));
+    let snapshot = failed.snapshot.unwrap();
+    assert!(snapshot.usage_histories.local_device.is_some());
+    assert!(snapshot.usage_histories.account.is_none());
+    assert!(snapshot.quotas.is_empty());
 }

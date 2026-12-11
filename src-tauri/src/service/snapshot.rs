@@ -345,9 +345,17 @@ pub(super) fn merge_refresh_result(
         }
         Err(error) => {
             if error.discards_snapshot() {
-                state.snapshot = None;
+                let previous = state.snapshot.take();
                 state.source = SnapshotSource::None;
                 state.stale = false;
+                // Account switches invalidate online readings only. The local scan may
+                // already have completed independently during this same refresh.
+                if let Some(snapshot) = previous {
+                    let local = snapshot.usage_histories;
+                    if local.local_device.is_some() || local.local_device_status.is_some() {
+                        super::local_usage::merge_local(state, &snapshot.provider_id, local);
+                    }
+                }
             }
             state.error_kind = Some(error.kind());
             state.error = Some(error.to_string());

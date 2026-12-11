@@ -6,7 +6,7 @@ mod paths;
 mod record;
 mod scanner;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -26,7 +26,7 @@ use self::{
     scanner::{OpenCodeUsageScanner, USAGE_SOURCE_NOTE},
 };
 
-use super::{ProviderError, UsageProvider};
+use super::{CacheIdentity, ProviderError, ProviderRefresh, UsageProvider};
 
 pub(crate) fn scan_routed_usage_into(
     now: DateTime<Utc>,
@@ -150,6 +150,8 @@ pub struct OpenCodeProvider {
     paths: OpenCodePaths,
     /// `OPENCODE_GO_API_KEY`: a Go workspace key that takes priority over OpenCode's own login.
     configured_go_key: Option<zeroize::Zeroizing<String>>,
+    configured_identity: OnceLock<String>,
+    last_cli_identity: Mutex<Option<String>>,
     scanner: OpenCodeUsageScanner,
     client: Result<OpenCodeClient, OpenCodeError>,
     pricing: Arc<PricingStore>,
@@ -163,6 +165,8 @@ impl OpenCodeProvider {
             configured_go_key: std::env::var("OPENCODE_GO_API_KEY")
                 .ok()
                 .map(zeroize::Zeroizing::new),
+            configured_identity: OnceLock::new(),
+            last_cli_identity: Mutex::new(None),
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
             client: OpenCodeClient::new(),
@@ -180,6 +184,8 @@ impl OpenCodeProvider {
     ) -> Self {
         Self {
             configured_go_key: None,
+            configured_identity: OnceLock::new(),
+            last_cli_identity: Mutex::new(None),
             scanner: OpenCodeUsageScanner::new(paths.clone()),
             paths,
             client: Ok(client),
@@ -189,18 +195,26 @@ impl OpenCodeProvider {
     }
 
     fn go_key(&self) -> Result<Option<zeroize::Zeroizing<String>>, OpenCodeError> {
-        if let Some(value) = &self.configured_go_key {
-            if !value.trim().is_empty() {
-                return Ok(Some(zeroize::Zeroizing::new(value.trim().to_owned())));
-            }
+        if let Some(value) = self.configured_key() {
+            return Ok(Some(zeroize::Zeroizing::new(value.to_owned())));
         }
         self.paths.go_api_key()
     }
 
+    fn configured_key(&self) -> Option<&str> {
+        self.configured_go_key
+            .as_ref()
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+    }
+
     /// The snapshot, and whether its account history could not be read (so the cached one stays).
-    fn refresh_snapshot(&self) -> Result<(ProviderSnapshot, bool), OpenCodeError> {
+    fn refresh_snapshot(
+        &self,
+        key: Option<&str>,
+    ) -> Result<(ProviderSnapshot, bool), OpenCodeError> {
         let now = (self.now)();
-        let Some(key) = self.go_key()? else {
+        let Some(key) = key else {
             if self.paths.database_files()?.is_empty() {
                 return Err(OpenCodeError::NotDetected);
             }
@@ -211,8 +225,8 @@ impl OpenCodeProvider {
             ));
         };
         let client = self.client.as_ref().map_err(|error| *error)?;
-        let quotas = map_go_usage(client.fetch_go_usage(&key)?, now)?;
-        let history = self.account_history(client, &key, now);
+        let quotas = map_go_usage(client.fetch_go_usage(key)?, now)?;
+        let history = self.account_history(client, key, now);
         let history_failed = matches!(history, AccountHistory::Failed);
         let warnings = if history_failed {
             vec!["OpenCode account usage history could not be refreshed.".to_owned()]
@@ -292,22 +306,57 @@ impl UsageProvider for OpenCodeProvider {
         }
     }
 
-    fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
-        self.refresh_snapshot()
-            .map(|(snapshot, _)| snapshot)
-            .map_err(ProviderError::from)
+    fn cache_identity(&self) -> CacheIdentity<'_> {
+        // An environment key is fixed for this run. Discovering a CLI login can take
+        // seconds, so defer its account cache until the worker has verified the key.
+        match self.configured_key() {
+            Some(key) => CacheIdentity::Resolved(
+                self.configured_identity
+                    .get_or_init(|| workspace_identity(key)),
+            ),
+            None => CacheIdentity::Unavailable,
+        }
     }
 
-    fn refresh_for_service(&self) -> Result<crate::providers::ProviderRefresh, ProviderError> {
-        let (snapshot, history_failed) = self.refresh_snapshot().map_err(ProviderError::from)?;
-        Ok(crate::providers::ProviderRefresh {
+    fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
+        self.refresh_for_service().map(|refresh| refresh.snapshot)
+    }
+
+    fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
+        // Compute the identity from the exact key used for both requests. Re-reading the
+        // login after the requests could associate the result with a different workspace.
+        let key = self
+            .go_key()
+            .map_err(|error| ProviderError::from(error).without_snapshot())?;
+        let key = key.as_ref().map(|key| key.as_str());
+        let identity = key.map(workspace_identity);
+        let result = self.refresh_snapshot(key);
+        if self.configured_key().is_none() {
+            let mut last = self
+                .last_cli_identity
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match &result {
+                Ok(_) => last.clone_from(&identity),
+                Err(error) if *last != identity => {
+                    return Err(ProviderError::from(*error).without_snapshot());
+                }
+                Err(_) => {}
+            }
+        }
+        let (snapshot, history_failed) = result.map_err(ProviderError::from)?;
+        Ok(ProviderRefresh {
             source: crate::models::SnapshotSource::Live,
             snapshot,
-            cache_identity: None,
+            cache_identity: identity,
             account: None,
             keep_previous_history: history_failed,
         })
     }
+}
+
+fn workspace_identity(key: &str) -> String {
+    crate::hashing::sha256_hex(key.as_bytes())
 }
 
 fn snapshot(
