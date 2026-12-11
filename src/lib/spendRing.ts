@@ -21,10 +21,13 @@ export const MINIMUM_SPEND_SLICE_SHARE = 0.025;
 export function spendRingArcs(slices: SpendRingSlice[]): SpendRingArc[] {
   const total = slices.reduce((sum, slice) => sum + slice.value, 0);
   if (total <= 0) return [];
-  const floored = slices.map((slice) => Math.max(slice.value / total, MINIMUM_SPEND_SLICE_SHARE));
+  // Keep the ring in a stable order across periods, independently of the ranked legend.
+  // The shared card renderer and the dashboard use this same geometry.
+  const ordered = [...slices].sort((left, right) => left.id.localeCompare(right.id));
+  const floored = ordered.map((slice) => Math.max(slice.value / total, MINIMUM_SPEND_SLICE_SHARE));
   const flooredTotal = floored.reduce((sum, share) => sum + share, 0);
   let cursor = 0;
-  return slices.map((slice, index) => {
+  return ordered.map((slice, index) => {
     const width = floored[index] / flooredTotal;
     const arc = { id: slice.id, start: cursor, end: cursor + width };
     cursor += width;
@@ -34,43 +37,34 @@ export function spendRingArcs(slices: SpendRingSlice[]): SpendRingArc[] {
 
 const VISIBLE_ARC_WIDTH = 1e-6;
 
-/** Where a slice that exists on only one side of a change grows from or shrinks to: the
- * end, on the other side, of the nearest earlier slice that exists on both. */
-function arcAnchor(
-  arcs: SpendRingArc[],
-  index: number,
-  other: Map<string, SpendRingArc>,
-): SpendRingArc {
-  for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
-    const match = other.get(arcs[earlier].id);
-    if (match) return { id: arcs[index].id, start: match.end, end: match.end };
-  }
-  return { id: arcs[index].id, start: 0, end: 0 };
-}
-
-/** Tween interpolator: every slice sweeps its own start and end, new slices open out of the
- * boundary they appear at, and removed slices close into theirs. */
+/** Tween shares, then accumulate the boundaries once so adjacent arcs never cross.
+ * New and departing providers have zero width at the missing end of the transition. */
 export function interpolateSpendRingArcs(
   from: SpendRingArc[],
   to: SpendRingArc[],
 ): (t: number) => SpendRingArc[] {
-  // An interrupted tween can leave closed or overshot slices behind; they are already gone.
-  const visible = from.filter((arc) => arc.end - arc.start > VISIBLE_ARC_WIDTH);
-  const fromById = new Map(visible.map((arc) => [arc.id, arc]));
-  const toById = new Map(to.map((arc) => [arc.id, arc]));
-  const pairs: Array<[SpendRingArc, SpendRingArc]> = to.map((arc, index) => [
-    fromById.get(arc.id) ?? arcAnchor(to, index, fromById),
-    arc,
-  ]);
-  visible.forEach((arc, index) => {
-    if (!toById.has(arc.id)) pairs.push([arc, arcAnchor(visible, index, toById)]);
-  });
-  return (t) =>
-    pairs.map(([start, end]) => ({
-      id: end.id,
-      start: start.start + (end.start - start.start) * t,
-      end: start.end + (end.end - start.end) * t,
-    }));
+  const widths = (arcs: SpendRingArc[]) =>
+    new Map(arcs.map((arc) => [arc.id, arc.end - arc.start]));
+  const initial = widths(from.filter((arc) => arc.end - arc.start > VISIBLE_ARC_WIDTH));
+  const target = widths(to);
+  const ids = [...new Set([...initial.keys(), ...target.keys()])].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const shares = ids.map((id) => ({
+    id,
+    before: initial.get(id) ?? 0,
+    after: target.get(id) ?? 0,
+  }));
+  return (t) => {
+    // Spring easing can overshoot. A negative share would reverse an arc.
+    const progress = Math.max(0, Math.min(t, 1));
+    let cursor = 0;
+    return shares.map(({ id, before, after }) => {
+      const start = cursor;
+      cursor += before * (1 - progress) + after * progress;
+      return { id, start, end: cursor };
+    });
+  };
 }
 
 interface Point {

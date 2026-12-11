@@ -42,37 +42,66 @@ describe('Total Spend ring sectors', () => {
     }
   });
 
-  it('sweeps shared slices to their new shares and opens or closes the others at a boundary', () => {
-    const from: SpendRingArc[] = [
-      { id: 'claude', start: 0, end: 0.5 },
-      { id: 'grok', start: 0.5, end: 0.6 },
-      { id: 'codex', start: 0.6, end: 1 },
+  function expectClosedRing(arcs: SpendRingArc[]) {
+    let cursor = 0;
+    for (const arc of arcs) {
+      expect(arc.start).toBeCloseTo(cursor, 10);
+      expect(arc.end).toBeGreaterThanOrEqual(arc.start);
+      cursor = arc.end;
+    }
+    expect(cursor).toBeCloseTo(1, 10);
+  }
+
+  it('keeps the ring closed when providers swap ranks without changing legend order', () => {
+    const from = spendRingArcs([
+      { id: 'a', value: 75 },
+      { id: 'b', value: 25 },
+    ]);
+    const ranked = [
+      { id: 'b', value: 75 },
+      { id: 'a', value: 25 },
     ];
-    const to: SpendRingArc[] = [
-      { id: 'codex', start: 0, end: 0.7 },
-      { id: 'cursor', start: 0.7, end: 0.8 },
-      { id: 'claude', start: 0.8, end: 1 },
-    ];
+    const to = spendRingArcs(ranked);
+    expect(ranked.map((entry) => entry.id)).toEqual(['b', 'a']);
+    const tween = interpolateSpendRingArcs(from, to);
+    expect(tween(0)).toEqual(from);
+    expect(tween(1)).toEqual(to);
+    expect(tween(0.5)).toEqual([
+      { id: 'a', start: 0, end: 0.5 },
+      { id: 'b', start: 0.5, end: 1 },
+    ]);
+    for (const t of [0, 0.25, 0.5, 0.75, 1, 1.02]) expectClosedRing(tween(t));
+  });
+
+  it('opens and closes slices at shared boundaries, including interrupted transitions', () => {
+    const from = spendRingArcs([
+      { id: 'claude', value: 5 },
+      { id: 'grok', value: 1 },
+      { id: 'codex', value: 4 },
+    ]);
+    const to = spendRingArcs([
+      { id: 'codex', value: 7 },
+      { id: 'cursor', value: 1 },
+      { id: 'claude', value: 2 },
+    ]);
     const tween = interpolateSpendRingArcs(from, to);
     const byId = (arcs: SpendRingArc[]) => Object.fromEntries(arcs.map((arc) => [arc.id, arc]));
-
     const start = byId(tween(0));
-    expect(start.codex).toEqual(from[2]);
-    expect(start.claude).toEqual(from[0]);
-    // Cursor opens where codex, the slice before it, ended.
-    expect(start.cursor).toEqual({ id: 'cursor', start: 1, end: 1 });
-    expect(start.grok).toEqual(from[1]);
-
     const end = byId(tween(1));
-    expect(end.codex).toEqual(to[0]);
-    expect(end.cursor).toEqual(to[1]);
-    expect(end.claude).toEqual(to[2]);
-    // Grok closes where claude, the slice before it, now ends.
-    expect(end.grok).toEqual({ id: 'grok', start: 1, end: 1 });
-
+    expect(start.cursor.start).toBe(start.codex.end);
+    expect(start.cursor.end).toBe(start.cursor.start);
+    expect(end.grok.start).toBe(end.cursor.end);
+    expect(end.grok.end).toBe(end.grok.start);
+    for (const arc of from) expect(start[arc.id]).toEqual(arc);
+    for (const arc of to) expect(end[arc.id]).toEqual(arc);
     const middle = byId(tween(0.5));
-    expect(middle.codex.start).toBeCloseTo(0.3, 10);
-    expect(middle.codex.end).toBeCloseTo(0.85, 10);
+    expect(middle.codex.start).toBeCloseTo(0.35, 10);
+    expect(middle.codex.end).toBeCloseTo(0.9, 10);
+    const interrupted = interpolateSpendRingArcs(tween(0.25), from);
+    for (const t of [0, 0.25, 0.5, 0.75, 1, 1.02]) {
+      expectClosedRing(tween(t));
+      expectClosedRing(interrupted(t));
+    }
   });
 
   it('drops slices an interrupted tween already closed', () => {
