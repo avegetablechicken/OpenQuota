@@ -1025,10 +1025,6 @@ fn discover_keychain_login(scope: &ClaudeCredentialScope) -> Option<ClaudeCreden
                 continue;
             }
         };
-        crate::app_info!(
-            "auth:claude",
-            "keychain item is stored under account {account}"
-        );
         let mut missed = true;
         if let Some(credential) = take_keychain_login(service, account, &mut missed) {
             return Some(credential);

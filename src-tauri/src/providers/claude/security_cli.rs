@@ -57,19 +57,12 @@ impl SecurityRunner for SystemSecurity {
             timeout,
         )?;
         let status = output.status.code();
-        if status != Some(0) {
-            let detail = String::from_utf8_lossy(&output.stderr);
-            let detail = detail
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("")
-                .chars()
-                .take(180)
-                .collect::<String>();
+        // Arguments and stderr can both include the Keychain account. A missing
+        // item is normal while trying the candidate service/account pairs.
+        if !matches!(status, Some(0 | ITEM_NOT_FOUND_EXIT)) {
             crate::app_info!(
                 "auth:claude",
-                "security exited {status:?}: {detail} ({})",
-                args.join(" ")
+                "Keychain command exited with status {status:?}"
             );
         }
         Ok(CommandOutput {
