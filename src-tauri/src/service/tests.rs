@@ -1517,6 +1517,46 @@ fn cancelled_refresh_keeps_single_flight_until_blocking_worker_finishes() {
 }
 
 #[test]
+fn claude_redemption_waits_for_a_post_claim_reading_even_when_already_refreshing() {
+    let dir = tempdir().unwrap();
+    let storage = Arc::new(Storage::open(&dir.path().join("state.db")).unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let registry = Arc::new(ProviderRegistry::single_for_test(Arc::new(GatedProvider {
+        id: "claude",
+        joins_active_refresh: true,
+        calls: calls.clone(),
+        active: Arc::new(AtomicUsize::new(0)),
+        maximum: Arc::new(AtomicUsize::new(0)),
+        gate: gate.clone(),
+    })));
+    let service = Arc::new(ProviderService::new(registry, storage));
+    let running = service.clone();
+    let first = tauri::async_runtime::spawn(async move { running.refresh("claude", false).await });
+    wait_until("first reading should start", || {
+        calls.load(Ordering::SeqCst) > 0
+    });
+    service.invalidate_reset_inventory("claude", "owner", "claudeRateLimitResets");
+    tauri::async_runtime::block_on(async {
+        let mut fresh = std::pin::pin!(service.refresh("claude", true));
+        poll_fn(|cx| {
+            assert!(fresh.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let (released, signal) = &*gate;
+        *released.lock().unwrap() = true;
+        signal.notify_all();
+        let result = tokio::time::timeout(TEST_WAIT_TIMEOUT, fresh)
+            .await
+            .unwrap();
+        first.await.unwrap();
+        assert_eq!(result.snapshot.unwrap().plan.as_deref(), Some("live-2"));
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn concurrent_forced_waiters_coalesce_according_to_provider_policy() {
     check_concurrent_forced_waiters(false, 2);
     check_concurrent_forced_waiters(true, 1);

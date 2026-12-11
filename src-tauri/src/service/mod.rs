@@ -332,6 +332,56 @@ impl ProviderService {
         Ok(())
     }
 
+    /// Redeeming a reset invalidates the inventory even if the next online
+    /// refresh fails or is rate limited. Serialize with publication of older readings.
+    pub(crate) fn invalidate_reset_inventory(
+        &self,
+        provider_id: &str,
+        account: &str,
+        metric_id: &str,
+    ) {
+        let Some(flight) = self.refresh_flights.get(provider_id) else {
+            return;
+        };
+        let mut flight = flight.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(generation) = flight.attempt_generation {
+            // The online worker may have finished before redemption while the local
+            // scan is still running. Discard that result and queue a fresh reading.
+            flight.data_revision += 1;
+            flight.requested_generation = generation.saturating_add(1);
+        }
+        self.update_state(provider_id, |state| {
+            if let Some(snapshot) = &mut state.snapshot {
+                snapshot.value_metrics.retain(|metric| {
+                    metric.id != metric_id
+                        || !metric
+                            .reset_credits
+                            .iter()
+                            .any(|credit| credit.claim_account.as_deref() == Some(account))
+                });
+            }
+        });
+        let saved = self
+            .storage
+            .load_snapshot_for_identity(provider_id, CacheIdentity::Resolved(account));
+        let invalidated = saved.and_then(|saved| {
+            if let Some(mut snapshot) = saved {
+                snapshot
+                    .value_metrics
+                    .retain(|metric| metric.id != metric_id);
+                self.storage
+                    .save_snapshot_for_identity(&snapshot, Some(account))?;
+            }
+            Ok(())
+        });
+        if invalidated.is_err() {
+            crate::app_warn!(
+                "cache",
+                "Reset inventory for {provider_id} could not be cleared on disk"
+            );
+        }
+    }
+
     pub async fn refresh(self: &Arc<Self>, provider_id: &str, force: bool) -> ProviderViewState {
         let Some(provider) = self.registry.runtime(provider_id) else {
             crate::app_error!(
@@ -385,7 +435,10 @@ impl ProviderService {
                 );
                 drop(flight_state);
                 return self.provider_state(provider_id);
-            } else if force && !provider.joins_active_refresh() {
+            } else if force && provider.joins_active_refresh() {
+                // A redemption may already have requested a post-claim reading.
+                (flight_state.requested_generation, false)
+            } else if force {
                 let generation = flight_state
                     .attempt_generation
                     .expect("active refresh generation must exist")

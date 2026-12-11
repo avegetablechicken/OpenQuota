@@ -168,6 +168,11 @@ pub trait UsageProvider: Send + Sync {
         None
     }
 
+    /// An account-scoped snapshot metric to invalidate after a successful reset claim.
+    fn reset_inventory_metric(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Runtime capability, independent of UI source-note text.
     fn supports_local_usage(&self) -> bool {
         false

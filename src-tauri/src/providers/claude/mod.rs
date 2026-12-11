@@ -26,6 +26,8 @@ use crate::{
     storage::{ClaudeRateLimit, Storage},
 };
 
+const RESET_INVENTORY_METRIC: &str = "claudeRateLimitResets";
+
 /// The least wait after each consecutive rate limit; a longer `Retry-After` wins.
 const RATE_LIMIT_BACKOFF_MINUTES: [i64; 5] = [5, 10, 20, 40, 60];
 
@@ -94,7 +96,7 @@ pub(crate) fn definition() -> ProviderDefinition {
             MetricDefinition::value(
                 "claude.rateLimitResets",
                 "Rate Limit Resets",
-                "claudeRateLimitResets",
+                RESET_INVENTORY_METRIC,
                 true,
                 MetricSection::OnDemand,
                 false,
@@ -470,7 +472,7 @@ impl ClaudeProvider {
         let has_resets = mapped
             .value_metrics
             .iter()
-            .any(|metric| metric.id == "claudeRateLimitResets" && !metric.reset_credits.is_empty());
+            .any(|metric| metric.id == RESET_INVENTORY_METRIC && !metric.reset_credits.is_empty());
         // The local identity file and the first usable credential (e.g. Keychain) can belong
         // to different logins. Verify the very token that produced this usage before stamping
         // new or retained reset credits with the local account identity.
@@ -488,7 +490,7 @@ impl ClaudeProvider {
             warnings.push("Claude reset ownership could not be verified; claiming resets is disabled until a successful refresh.".into());
         }
         for metric in &mut mapped.value_metrics {
-            if metric.id == "claudeRateLimitResets" {
+            if metric.id == RESET_INVENTORY_METRIC {
                 for credit in &mut metric.reset_credits {
                     credit.claim_account = verified_owner.map(str::to_owned);
                     credit.redeemable &= verified_owner.is_some();
@@ -666,7 +668,7 @@ impl ClaudeProvider {
             if let Some(snapshot) = last.as_mut() {
                 snapshot
                     .value_metrics
-                    .retain(|metric| metric.id != "claudeRateLimitResets");
+                    .retain(|metric| metric.id != RESET_INVENTORY_METRIC);
             }
         }
         self.client.invalidate_reset_inventory();
@@ -840,6 +842,10 @@ fn provider_error(error: ClaudeError) -> crate::providers::ProviderError {
 impl crate::providers::UsageProvider for ClaudeProvider {
     fn definition(&self) -> ProviderDefinition {
         definition()
+    }
+
+    fn reset_inventory_metric(&self) -> Option<&'static str> {
+        Some(RESET_INVENTORY_METRIC)
     }
 
     /// Claims for the Claude Code login that offered the reset, which the credit names.
@@ -1894,5 +1900,108 @@ mod tests {
                 .contains("authorization: bearer new-access"));
         }
         assert!(fs::read_to_string(&target).unwrap().contains("\"spent\""));
+    }
+
+    #[test]
+    fn a_reset_claimed_after_restart_does_not_return_on_a_rate_limit() {
+        let directory = tempdir().unwrap();
+        let root = directory.path().join("claude");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join(".credentials.json"),
+            credential_json("test-token", "test-refresh", "max"),
+        )
+        .unwrap();
+        let org = "550e8400-e29b-41d4-a716-446655440000";
+        fs::write(
+            root.join(".claude.json"),
+            serde_json::json!({"oauthAccount": {
+                "accountUuid": "account-a", "organizationUuid": org
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let provider = isolated_provider(directory.path(), &root);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let legacy = serde_json::json!({"five_hour": {"utilization": 12}});
+        let server = thread::spawn(move || {
+            for (status, body, path) in [
+                (200, legacy, "/usage?cedar_ember=1"),
+                (
+                    200,
+                    serde_json::json!({"cedar_ember": {
+                        "eligible": true, "next_grant_id": "full",
+                        "grants": [{"id": "full", "resets_left": 1,
+                            "ends_at": "2099-12-01T00:00:00Z", "usable_now": true,
+                            "clears": ["five_hour", "seven_day"]}]
+                    }}),
+                    "/usage?cedar_ember=1",
+                ),
+                (
+                    200,
+                    serde_json::json!({
+                        "account": {"uuid": "account-a"}, "organization": {"uuid": org}
+                    }),
+                    "/api/oauth/profile",
+                ),
+                (429, serde_json::json!({}), "/usage?cedar_ember=1"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(StdDuration::from_secs(5)))
+                    .unwrap();
+                let request = read_request(&mut stream);
+                assert!(request.starts_with(&format!("GET {path} ")), "{request}");
+                let body = body.to_string();
+                write!(stream,
+                        "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ).unwrap();
+            }
+        });
+        let config = ClaudeOAuthConfig {
+            usage_url: format!("{base}/usage"),
+            refresh_url: format!("{base}/token"),
+            client_id: "test".into(),
+        };
+        let (before, _) = provider.refresh_inner_with_config(&config).unwrap();
+        assert_eq!(before.value_metrics[0].values[0].number, 1.0);
+
+        let identity = provider.account_identity.clone().unwrap();
+        provider
+            .storage
+            .save_snapshot_for_identity(&before, Some(&identity))
+            .unwrap();
+        let restarted = isolated_provider(directory.path(), &root);
+        assert!(restarted.can_reuse_saved_snapshot(&before));
+        let registry = crate::providers::ProviderRegistry::single_for_test(restarted.clone());
+        let service =
+            crate::service::ProviderService::new(Arc::new(registry), restarted.storage.clone());
+        let view = || {
+            service.state().providers["claude"]
+                .snapshot
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(view().value_metrics[0].values[0].number, 1.0);
+        // A claim for a different login must leave this inventory alone.
+        let metric = restarted.reset_inventory_metric().unwrap();
+        service.invalidate_reset_inventory("claude", "another-account", metric);
+        assert_eq!(view().value_metrics[0].values[0].number, 1.0);
+        restarted.invalidate_reset_inventory();
+        service.invalidate_reset_inventory("claude", &identity, metric);
+        assert!(view().value_metrics.is_empty());
+        assert_eq!(view().quotas, before.quotas);
+        let (after, _) = restarted.refresh_inner_with_config(&config).unwrap();
+        server.join().unwrap();
+        assert!(is_paused_reading(&after));
+        assert!(
+            after
+                .value_metrics
+                .iter()
+                .all(|m| m.id != "claudeRateLimitResets"),
+            "redeemed credit restored from persisted cache"
+        );
     }
 }

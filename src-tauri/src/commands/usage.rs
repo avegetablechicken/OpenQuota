@@ -56,11 +56,21 @@ pub async fn claim_reset_credit(
         request_id: redeem_request_id,
     };
     // A claim stopped part way may have been applied.
-    let Some(outcome) =
-        tauri::async_runtime::spawn_blocking(move || provider.claim_reset_credit(&claim))
-            .await
-            .unwrap_or(Some(ResetClaimOutcome::Uncertain))
-    else {
+    let claim_service = service.inner().clone();
+    let claim_provider_id = provider_id.clone();
+    let Some(outcome) = tauri::async_runtime::spawn_blocking(move || {
+        let outcome = provider.claim_reset_credit(&claim)?;
+        if let (ResetClaimOutcome::Success, Some(account), Some(metric)) = (
+            outcome,
+            claim.account.as_deref(),
+            provider.reset_inventory_metric(),
+        ) {
+            claim_service.invalidate_reset_inventory(&claim_provider_id, account, metric);
+        }
+        Some(outcome)
+    })
+    .await
+    .unwrap_or(Some(ResetClaimOutcome::Uncertain)) else {
         return refused("the card has no reset credits to claim");
     };
 
