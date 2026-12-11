@@ -676,10 +676,27 @@ fn approved_custom_oauth_url(value: &str) -> Option<&'static str> {
         .find(|approved| *approved == value)
 }
 
+/// An OAuth endpoint that may receive the CLI's tokens: HTTPS, or plain HTTP to loopback only,
+/// with no embedded credentials, query or fragment.
 fn validate_http_url(value: &str) -> Result<(), ClaudeError> {
     let url = reqwest::Url::parse(value).map_err(|_| ClaudeError::InvalidOAuthUrl)?;
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+    let host = url.host_str().ok_or(ClaudeError::InvalidOAuthUrl)?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
         return Err(ClaudeError::InvalidOAuthUrl);
+    }
+    if url.scheme() != "https" {
+        let loopback = host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if url.scheme() != "http" || !loopback {
+            return Err(ClaudeError::InvalidOAuthUrl);
+        }
     }
     Ok(())
 }
@@ -938,6 +955,44 @@ mod tests {
                 "{value}"
             );
             assert_eq!(super::resolved_oauth_settings_from(&invalid).3, "");
+        }
+
+        // A local OAuth base receives tokens only over TLS or on loopback.
+        for base in [
+            "http://example.org",
+            "http://localhost.example.org",
+            "http://10.0.0.1:8000",
+            "ftp://localhost",
+            "https://user@example.org",
+            "https://user:password@example.org",
+            "https://example.org?key=value",
+            "https://example.org#fragment",
+        ] {
+            let local = resolve(&[
+                ("USER_TYPE", "ant"),
+                ("USE_LOCAL_OAUTH", "1"),
+                ("CLAUDE_LOCAL_OAUTH_API_BASE", base),
+            ]);
+            assert!(
+                matches!(
+                    super::oauth_config_from(&local),
+                    Err(ClaudeError::InvalidOAuthUrl)
+                ),
+                "{base}"
+            );
+        }
+        for base in [
+            "https://example.org",
+            "http://localhost:8000",
+            "http://127.0.0.2",
+            "http://[::1]:8000",
+        ] {
+            let local = resolve(&[
+                ("USER_TYPE", "ant"),
+                ("USE_LOCAL_OAUTH", "1"),
+                ("CLAUDE_LOCAL_OAUTH_API_BASE", base),
+            ]);
+            assert!(super::oauth_config_from(&local).is_ok(), "{base}");
         }
     }
 
