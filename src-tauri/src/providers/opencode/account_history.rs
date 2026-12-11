@@ -4,12 +4,12 @@
 //! member, provider and model, with OpenCode's own cost. It covers every device and client that
 //! uses the workspace, unlike the local OpenCode database.
 
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::{
     models::UsageHistory,
     pricing::{ModelPricing, TokenBreakdown},
-    providers::local_usage::card_usage::{self, DailyUsageAccumulator, Settled, UsageObservation},
+    providers::local_usage::card_usage::DailyUsageAccumulator,
 };
 
 pub(super) const ACCOUNT_SOURCE_NOTE: &str = "From your OpenCode Console usage export";
@@ -30,31 +30,17 @@ pub(super) fn account_history(
     now: DateTime<Utc>,
     pricing: &ModelPricing,
 ) -> Option<UsageHistory> {
-    let rows = export_rows(csv)?;
-    let observations = rows.iter().map(|row| {
-        // Rows are whole UTC days; noon keeps each on the same calendar date in local time
-        // for every offset within twelve hours of UTC.
-        let timestamp = Utc.from_utc_datetime(&row.day.and_hms_opt(12, 0, 0)?);
-        let observation = UsageObservation::new(timestamp, Some(&row.model), row.tokens, None);
-        let settled = Settled {
-            others: false,
-            cost: row.cost_usd,
-            estimated: false,
-            priced_tokens: row.tokens.total_tokens(),
-            complete: row.cost_usd.is_some(),
-            unpriced_marker_only: true,
-        };
-        Some((observation, settled))
-    });
     let mut accumulator = DailyUsageAccumulator::default();
-    card_usage::record_settled(
-        observations.flatten(),
-        now,
-        false,
-        pricing,
-        &mut accumulator,
-    );
-    Some(accumulator.build(now, ACCOUNT_SOURCE_NOTE))
+    for row in export_rows(csv)? {
+        let tokens = row.tokens.total_tokens();
+        let family = pricing.display_family(&row.model);
+        if let Some(cost) = row.cost_usd {
+            accumulator.add_exact_variant(row.day, tokens, cost, &family, &row.model);
+        } else if tokens > 0 {
+            accumulator.add_unpriced(row.day, tokens, &family, &row.model);
+        }
+    }
+    Some(accumulator.build_for_date(now.date_naive(), ACCOUNT_SOURCE_NOTE))
 }
 
 fn export_rows(csv: &str) -> Option<Vec<ExportRow>> {
@@ -111,7 +97,7 @@ fn export_rows(csv: &str) -> Option<Vec<ExportRow>> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Local, TimeZone, Utc};
+    use chrono::{TimeZone, Utc};
 
     use crate::pricing::{ModelPricing, PricingCatalog, PricingSupplement};
 
@@ -138,14 +124,6 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 12, 8, 12, 0, 0).unwrap()
     }
 
-    fn local_date(year: i32, month: u32, day: u32) -> String {
-        Utc.with_ymd_and_hms(year, month, day, 12, 0, 0)
-            .unwrap()
-            .with_timezone(&Local)
-            .date_naive()
-            .to_string()
-    }
-
     #[test]
     fn builds_account_history_from_hosted_rows_with_reported_cost() {
         let csv = export(&[
@@ -170,7 +148,7 @@ mod tests {
                 .iter()
                 .map(|day| day.date.as_str())
                 .collect::<Vec<_>>(),
-            [local_date(2026, 12, 8), local_date(2026, 11, 17)]
+            ["2026-12-08", "2026-11-17"]
         );
         assert!(history.unknown_models.is_empty());
     }

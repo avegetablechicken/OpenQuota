@@ -1483,3 +1483,15 @@ fn failed_quota_after_cli_login_switch_keeps_only_device_usage() {
     assert!(snapshot.usage_histories.account.is_none());
     assert!(snapshot.quotas.is_empty());
 }
+
+#[test]
+fn preserve_utc_date() {
+    let history =
+        super::account_history::account_history(&usage_export(), now(), &pricing()).unwrap();
+    assert_eq!(history.daily[0].date, "2026-07-18");
+    let next_day = Utc.with_ymd_and_hms(2026, 7, 19, 0, 1, 0).unwrap();
+    let after_midnight =
+        super::account_history::account_history(&usage_export(), next_day, &pricing()).unwrap();
+    assert!(after_midnight.today.is_none());
+    assert_eq!(after_midnight.yesterday, history.today);
+}

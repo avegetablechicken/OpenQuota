@@ -265,7 +265,7 @@ impl DailyUsageAccumulator {
     }
 
     /// Adds variant usage whose dollar cost was recorded exactly by the source.
-    pub(super) fn add_exact_variant(
+    pub(in crate::providers) fn add_exact_variant(
         &mut self,
         date: NaiveDate,
         tokens: u64,
@@ -329,7 +329,7 @@ impl DailyUsageAccumulator {
 
     /// Keeps measured token history of `family`'s `variant` visible when the variant has no
     /// usable pricing entry. The variant is named as the unknown model.
-    pub(super) fn add_unpriced(
+    pub(in crate::providers) fn add_unpriced(
         &mut self,
         date: NaiveDate,
         tokens: u64,
@@ -412,7 +412,15 @@ impl DailyUsageAccumulator {
     /// Builds the three spend periods. Idle or unknown-marker-only periods stay unbacked (`None`),
     /// while measured unpriced tokens remain available with an absent cost.
     pub fn build(self, now: DateTime<Utc>, source_note: &str) -> UsageHistory {
-        let today = now.with_timezone(&Local).date_naive();
+        self.build_for_date(now.with_timezone(&Local).date_naive(), source_note)
+    }
+
+    /// A daily export defines its own calendar, independent of this device's time zone.
+    pub(in crate::providers) fn build_for_date(
+        self,
+        today: NaiveDate,
+        source_note: &str,
+    ) -> UsageHistory {
         let yesterday = today.checked_sub_days(Days::new(1));
         let since = super::scan_window_start(today);
         let other_usage = self.other_usage(today, since);
