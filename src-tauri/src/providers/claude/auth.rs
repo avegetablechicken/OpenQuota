@@ -811,13 +811,81 @@ pub(super) fn scoped_keychain_service_name(config_dir_literal: &str) -> String {
     format!("{service}-{}", &hash[..8])
 }
 
+/// Accounts Claude Code may have stored the login under, then an empty account.
+///
+/// Claude uses `USER` or `USERNAME`, otherwise the passwd name of this process. A name that is
+/// not a Keychain account (`[A-Za-z0-9._-]+`) is stored as `claude-code-user`. Claude does not
+/// write an empty account; it stays last for an item saved that way.
 pub(super) fn keychain_accounts() -> Vec<String> {
-    let user = env_text("USER")
-        .or_else(|| env_text("USERNAME"))
-        .unwrap_or_default();
-    let mut accounts = vec![user, String::new()];
+    let mut accounts = vec![
+        claude_keychain_account(raw_username().as_deref()),
+        String::new(),
+    ];
     accounts.dedup();
     accounts
+}
+
+fn claude_keychain_account(name: Option<&str>) -> String {
+    match name.map(str::trim).filter(|name| claude_account_name(name)) {
+        Some(name) => name.to_owned(),
+        None => "claude-code-user".to_owned(),
+    }
+}
+
+fn claude_account_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn raw_username() -> Option<String> {
+    env_text("USER")
+        .or_else(|| env_text("USERNAME"))
+        .or_else(|| env_text("LOGNAME"))
+        .or_else(passwd_username)
+}
+
+#[cfg(unix)]
+fn passwd_username() -> Option<String> {
+    let mut buffer = vec![0u8; 2048];
+    loop {
+        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result = std::ptr::null_mut();
+        let code = unsafe {
+            libc::getpwuid_r(
+                libc::geteuid(),
+                pwd.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if code == libc::ERANGE {
+            if buffer.len() >= 16 * 1024 {
+                return None;
+            }
+            buffer.resize(buffer.len().saturating_mul(2), 0);
+            continue;
+        }
+        if code != 0 || result.is_null() {
+            return None;
+        }
+        let name = unsafe { (*result).pw_name };
+        if name.is_null() {
+            return None;
+        }
+        let name = unsafe { std::ffi::CStr::from_ptr(name) }
+            .to_str()
+            .ok()?
+            .trim();
+        return (!name.is_empty()).then(|| name.to_owned());
+    }
+}
+
+#[cfg(not(unix))]
+fn passwd_username() -> Option<String> {
+    None
 }
 
 fn env_text(name: &str) -> Option<String> {
@@ -1429,6 +1497,27 @@ mod tests {
             false,
         )
         .is_none());
+    }
+
+    #[test]
+    fn keychain_account_follows_claude_code() {
+        assert_eq!(super::claude_keychain_account(Some("yatm")), "yatm");
+        assert_eq!(super::claude_keychain_account(Some(" a.b_c-1 ")), "a.b_c-1");
+        assert_eq!(
+            super::claude_keychain_account(Some("not a name")),
+            "claude-code-user"
+        );
+        assert_eq!(super::claude_keychain_account(Some("")), "claude-code-user");
+        assert_eq!(super::claude_keychain_account(None), "claude-code-user");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keychain_accounts_put_the_process_user_before_an_empty_account() {
+        let accounts = super::keychain_accounts();
+        assert!(super::claude_account_name(&accounts[0]));
+        assert_ne!(accounts[0], "");
+        assert_eq!(accounts.last().map(String::as_str), Some(""));
     }
 
     #[test]
