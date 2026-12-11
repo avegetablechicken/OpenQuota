@@ -148,6 +148,10 @@ pub enum ClaudeError {
         "Claude Code's Keychain login could not be read. Allow the prompt, or unlock the login keychain, then retry."
     )]
     KeychainUnreadable,
+    #[error(
+        "Claude Code's saved login has no tokens. Run `claude` in a terminal and sign in again."
+    )]
+    LoginCleared,
     #[error("Your Claude session expired. Run `claude` to sign in again.")]
     SessionExpired,
     #[error("Your Claude token expired. Run `claude` to sign in again.")]
@@ -300,6 +304,10 @@ impl ClaudeProvider {
             if auth::keychain_unreadable() {
                 crate::app_info!("auth:claude", "keychain login could not be read");
                 return Err(ClaudeError::KeychainUnreadable);
+            }
+            if auth::login_cleared() {
+                crate::app_info!("auth:claude", "saved login has no tokens");
+                return Err(ClaudeError::LoginCleared);
             }
             crate::app_info!("auth:claude", "no reusable CLI credentials found");
             return Err(
@@ -804,6 +812,7 @@ fn provider_error(error: ClaudeError) -> crate::providers::ProviderError {
         ClaudeError::NotLoggedIn
         | ClaudeError::DesktopAppOnly
         | ClaudeError::KeychainUnreadable
+        | ClaudeError::LoginCleared
         | ClaudeError::SessionExpired
         | ClaudeError::TokenExpired
         | ClaudeError::CredentialsChanged

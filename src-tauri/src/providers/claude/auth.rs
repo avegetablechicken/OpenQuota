@@ -333,11 +333,18 @@ thread_local! {
     /// Set for the thread that just loaded candidates when a macOS password read failed. A missing
     /// item is not a failure. The next load clears it.
     static KEYCHAIN_UNREADABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set when a saved login was found and both of its tokens are empty.
+    static LOGIN_CLEARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The last [`load_candidates`] on this thread failed to read a keychain item that may exist.
 pub(super) fn keychain_unreadable() -> bool {
     KEYCHAIN_UNREADABLE.with(std::cell::Cell::get)
+}
+
+/// The last [`load_candidates`] on this thread found a Claude Code login with no tokens.
+pub(super) fn login_cleared() -> bool {
+    LOGIN_CLEARED.with(std::cell::Cell::get)
 }
 
 /// Claude Code writes this item with `/usr/bin/security`, partition `apple-tool:`. An in-process
@@ -571,11 +578,16 @@ fn load_candidates_with_environment(
     environment_token: Option<String>,
 ) -> Vec<ClaudeCredential> {
     KEYCHAIN_UNREADABLE.with(|cell| cell.set(false));
+    LOGIN_CLEARED.with(|cell| cell.set(false));
     let file = {
         let path = credential_path(scope);
-        fs::read(&path)
-            .ok()
-            .and_then(|bytes| parse_candidate(&bytes, CredentialSource::File(path), false))
+        fs::read(&path).ok().and_then(|bytes| {
+            let credential = parse_candidate(&bytes, CredentialSource::File(path), false);
+            if credential.is_none() {
+                note_cleared_login(&bytes);
+            }
+            credential
+        })
     };
     let load_keychain = || {
         let mut candidate = None;
@@ -957,11 +969,37 @@ fn take_keychain_login(
             return None;
         }
     };
-    parse_candidate(
+    let credential = parse_candidate(
         &bytes,
         CredentialSource::Keychain { service, account },
         false,
-    )
+    );
+    if credential.is_none() {
+        note_cleared_login(&bytes);
+    }
+    credential
+}
+
+fn note_cleared_login(bytes: &[u8]) {
+    if stored_login_was_cleared(bytes) {
+        LOGIN_CLEARED.with(|cell| cell.set(true));
+    }
+}
+
+/// A Claude Code credential document whose access and refresh tokens were wiped.
+fn stored_login_was_cleared(bytes: &[u8]) -> bool {
+    let Some(document) = parse_document(bytes) else {
+        return false;
+    };
+    let Some(oauth) = document.get("claudeAiOauth").and_then(Value::as_object) else {
+        return false;
+    };
+    let empty = |key: &str| match oauth.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(value)) => value.trim().is_empty(),
+        Some(_) => false,
+    };
+    empty("accessToken") && empty("refreshToken")
 }
 
 #[cfg(target_os = "macos")]
@@ -1579,6 +1617,17 @@ mod tests {
 
         fs::write(root.join("Network").join("Cookies"), b"sqlite").unwrap();
         assert!(has_desktop_app_material_at(directory.path()));
+    }
+
+    #[test]
+    fn a_saved_login_with_empty_tokens_is_not_reusable() {
+        let cleared =
+            br#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"scopes":["user:profile"]}}"#;
+        assert!(parse_candidate(cleared, CredentialSource::Environment, false).is_none());
+        assert!(super::stored_login_was_cleared(cleared));
+        assert!(!super::stored_login_was_cleared(
+            br#"{"claudeAiOauth":{"accessToken":"access","refreshToken":""}}"#
+        ));
     }
 
     #[test]
