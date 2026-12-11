@@ -971,11 +971,22 @@ fn take_keychain_login(
     };
     let credential = parse_candidate(
         &bytes,
-        CredentialSource::Keychain { service, account },
+        CredentialSource::Keychain {
+            service: service.clone(),
+            account: account.clone(),
+        },
         false,
     );
     if credential.is_none() {
-        note_cleared_login(&bytes);
+        if stored_login_was_cleared(&bytes) {
+            LOGIN_CLEARED.with(|cell| cell.set(true));
+        } else {
+            crate::app_info!(
+                "auth:claude",
+                "keychain item did not parse ({})",
+                credential_shape(&bytes)
+            );
+        }
     }
     credential
 }
@@ -1024,6 +1035,86 @@ fn discover_keychain_login(scope: &ClaudeCredentialScope) -> Option<ClaudeCreden
         }
     }
     None
+}
+
+/// Describes a keychain payload that did not become a login, without the payload.
+fn credential_shape(bytes: &[u8]) -> String {
+    let Some(document) = parse_document(bytes) else {
+        let kind =
+            if std::str::from_utf8(bytes).is_ok_and(|text| text.trim_start().starts_with('{')) {
+                "json"
+            } else if std::str::from_utf8(bytes).is_ok_and(|text| {
+                let text = text.trim();
+                !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }) {
+                "hex"
+            } else if std::str::from_utf8(bytes).is_ok() {
+                "text"
+            } else {
+                "binary"
+            };
+        return format!("{kind}, {} bytes", bytes.len());
+    };
+    let oauth = document.get("claudeAiOauth");
+    format!(
+        "document, {} bytes, top={}, oauth={}, access={}, refresh={}",
+        bytes.len(),
+        safe_keys(&document),
+        oauth.map(safe_keys).unwrap_or_else(|| "absent".to_owned()),
+        oauth
+            .map(|value| json_len(value, "accessToken"))
+            .unwrap_or_else(|| "absent".to_owned()),
+        oauth
+            .map(|value| json_len(value, "refreshToken"))
+            .unwrap_or_else(|| "absent".to_owned()),
+    )
+}
+
+fn safe_keys(value: &Value) -> String {
+    let Some(object) = value.as_object() else {
+        return json_type(value).to_owned();
+    };
+    if object.is_empty() {
+        return "empty".to_owned();
+    }
+    object
+        .keys()
+        .map(|key| {
+            if key.len() <= 48
+                && key.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || character == '_' || character == ':'
+                })
+            {
+                key.clone()
+            } else {
+                format!("other({})", key.len())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn json_len(value: &Value, key: &str) -> String {
+    match value.get(key) {
+        None => "absent".to_owned(),
+        Some(item) => match item {
+            Value::String(text) => format!("string:{}", text.trim().len()),
+            Value::Array(items) => format!("array:{}", items.len()),
+            Value::Object(map) => format!("object:{}", map.len()),
+            other => json_type(other).to_owned(),
+        },
+    }
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 fn env_text(name: &str) -> Option<String> {
