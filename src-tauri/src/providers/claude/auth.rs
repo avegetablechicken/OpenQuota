@@ -8,10 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use crate::{
-    hashing::sha256_hex,
-    providers::credential_store::{read_generic_password, write_generic_password},
-};
+use crate::{hashing::sha256_hex, providers::credential_store::write_generic_password};
 
 use serde_json::Value;
 
@@ -332,6 +329,19 @@ fn apply_renewal(
     }
 }
 
+/// Claude Code writes this item with `/usr/bin/security`, partition `apple-tool:`. An in-process
+/// read runs as OpenQuota and does not match that partition.
+fn read_keychain_password(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        super::security_cli::read_item(service, account)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::providers::credential_store::read_generic_password(service, account)
+    }
+}
+
 /// The saved login as a document; `None` once it is gone.
 fn read_saved_document(source: &CredentialSource) -> Result<Option<Value>, ClaudeError> {
     let bytes = match source {
@@ -341,7 +351,7 @@ fn read_saved_document(source: &CredentialSource) -> Result<Option<Value>, Claud
             Err(_) => return Err(ClaudeError::AuthWrite),
         },
         CredentialSource::Keychain { service, account } => {
-            match read_generic_password(service, account) {
+            match read_keychain_password(service, account) {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => return Ok(None),
                 Err(_) => return Err(ClaudeError::AuthWrite),
@@ -545,7 +555,7 @@ fn load_candidates_with_environment(
     let load_keychain = || {
         let mut candidate = None;
         for (service, account) in keychain_candidates(scope) {
-            let Ok(Some(bytes)) = read_generic_password(&service, &account) else {
+            let Ok(Some(bytes)) = read_keychain_password(&service, &account) else {
                 continue;
             };
             if let Some(credential) = parse_candidate(

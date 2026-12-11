@@ -7,6 +7,7 @@ mod mapper;
 mod refresh_lock;
 pub(crate) mod relayed;
 pub mod reset_claim;
+mod security_cli;
 
 pub(crate) use mapper::{map_sub2api_claude_reset_credits, map_sub2api_usage_at};
 
