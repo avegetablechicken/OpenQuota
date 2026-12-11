@@ -1495,3 +1495,19 @@ fn preserve_utc_date() {
     assert!(after_midnight.today.is_none());
     assert_eq!(after_midnight.yesterday, history.today);
 }
+
+#[test]
+fn export_with_utf8_bom() {
+    let dir = tempdir().unwrap();
+    let provider = go_key_provider(dir.path(), 200, &format!("\u{feff}{}", usage_export()));
+    let loaded = provider.refresh_for_service().unwrap().snapshot;
+    assert_eq!(
+        loaded
+            .usage_histories
+            .account
+            .unwrap()
+            .today
+            .map(|p| p.tokens),
+        Some(11928)
+    );
+}

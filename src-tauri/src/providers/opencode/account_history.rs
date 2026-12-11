@@ -44,55 +44,64 @@ pub(super) fn account_history(
 }
 
 fn export_rows(csv: &str) -> Option<Vec<ExportRow>> {
-    let records = crate::providers::cursor::csv::records(csv);
-    let header = csv.lines().next()?.trim_start_matches('\u{feff}');
-    if !header.starts_with("day,") {
+    let mut rows =
+        crate::providers::cursor::csv::parse_rows(csv.trim_start_matches('\u{feff}')).into_iter();
+    let headers = rows.next()?;
+    let column = |name: &str| headers.iter().position(|field| field.trim() == name);
+    let day = column("day")?;
+    let provider = column("provider")?;
+    let model = column("model")?;
+    let input = column("input_tokens")?;
+    let output = column("output_tokens")?;
+    let cache_read = column("cache_read_tokens");
+    let cache_5m = column("cache_write_5m_tokens");
+    let cache_1h = column("cache_write_1h_tokens");
+    let cents = column("cost_micro_cents");
+    let dollars = column("cost_usd");
+    if cents.is_none() && dollars.is_none() {
         return None;
     }
-    Some(
-        records
-            .into_iter()
-            .filter(|record| {
-                // Hosted OpenCode usage (Go and Zen) belongs on this card. Requests through the
-                // member's own Claude, Codex or other subscriptions belong on those cards.
-                record
-                    .get("provider")
-                    .is_some_and(|provider| provider.trim().starts_with("opencode"))
-            })
-            .filter_map(|record| {
-                let day = NaiveDate::parse_from_str(record.get("day")?.trim(), "%Y-%m-%d").ok()?;
-                let integer = |name: &str| {
-                    record
-                        .get(name)
-                        .and_then(|value| value.trim().parse::<u64>().ok())
-                        .unwrap_or_default()
-                };
-                let cost_usd = record
-                    .get("cost_micro_cents")
-                    .and_then(|value| value.trim().parse::<i64>().ok())
-                    .map(|micro_cents| micro_cents as f64 / MICRO_CENTS_PER_USD)
-                    .or_else(|| {
-                        record
-                            .get("cost_usd")
-                            .and_then(|value| value.trim().parse::<f64>().ok())
-                    })
-                    .filter(|usd| usd.is_finite() && *usd >= 0.0);
-                Some(ExportRow {
-                    day,
-                    model: record.get("model")?.trim().to_owned(),
-                    tokens: TokenBreakdown {
-                        input: integer("input_tokens"),
-                        output: integer("output_tokens"),
-                        cache_read: integer("cache_read_tokens"),
-                        cache_write_5m: integer("cache_write_5m_tokens"),
-                        cache_write_1h: integer("cache_write_1h_tokens"),
-                        ..TokenBreakdown::default()
-                    },
-                    cost_usd,
-                })
-            })
-            .collect(),
-    )
+    let mut exported = Vec::new();
+    let mut saw_hosted = false;
+    for row in rows {
+        if row.iter().all(|v| v.trim().is_empty()) {
+            continue;
+        }
+        // A malformed export must not replace the cached history with a false empty one.
+        let name = row.get(provider)?.trim();
+        if !name.starts_with("opencode") {
+            continue;
+        }
+        saw_hosted = true;
+        let Ok(date) = NaiveDate::parse_from_str(row.get(day)?.trim(), "%Y-%m-%d") else {
+            continue;
+        };
+        let field = |index: Option<usize>| row.get(index?).map(|value| value.trim());
+        let integer = |index| {
+            field(index)
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or_default()
+        };
+        let cost_usd = field(cents)
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|v| v as f64 / MICRO_CENTS_PER_USD)
+            .or_else(|| field(dollars).and_then(|v| v.parse::<f64>().ok()))
+            .filter(|usd| usd.is_finite() && *usd >= 0.0);
+        exported.push(ExportRow {
+            day: date,
+            model: row.get(model)?.trim().to_owned(),
+            tokens: TokenBreakdown {
+                input: integer(Some(input)),
+                output: integer(Some(output)),
+                cache_read: integer(cache_read),
+                cache_write_5m: integer(cache_5m),
+                cache_write_1h: integer(cache_1h),
+                ..TokenBreakdown::default()
+            },
+            cost_usd,
+        });
+    }
+    (!saw_hosted || !exported.is_empty()).then_some(exported)
 }
 
 #[cfg(test)]
@@ -171,6 +180,13 @@ mod tests {
     fn non_csv_bodies_are_not_an_empty_history() {
         assert!(account_history("<html>sign in</html>", now(), &pricing()).is_none());
         assert!(account_history("", now(), &pricing()).is_none());
+        assert!(account_history("day,broken\n2026-12-08,1", now(), &pricing()).is_none());
+        assert!(account_history(
+            &export(&["bad-day,member,id,me,opencode-go,m,1,1,1,0,0,0,0,0"]),
+            now(),
+            &pricing()
+        )
+        .is_none());
         let empty = account_history(&export(&[]), now(), &pricing()).unwrap();
         assert!(empty.daily.is_empty());
     }
