@@ -159,6 +159,72 @@ pub fn write_item(service: &str, account: &str, value: &[u8]) -> Result<(), Stri
     write(&SystemSecurity, service, account, value)
 }
 
+/// The account named on the `service` item. This lookup does not read the password.
+#[cfg(target_os = "macos")]
+pub fn find_account(service: &str) -> Result<Option<String>, String> {
+    let found = account_in(&SystemSecurity, service, None);
+    if !matches!(found, Ok(None)) {
+        return found;
+    }
+    let Some(path) = login_keychain_path() else {
+        return found;
+    };
+    account_in(&SystemSecurity, service, Some(&path))
+}
+
+#[cfg(target_os = "macos")]
+fn account_in(
+    runner: &dyn SecurityRunner,
+    service: &str,
+    keychain: Option<&str>,
+) -> Result<Option<String>, String> {
+    let mut args = vec!["find-generic-password", "-s", service];
+    if let Some(path) = keychain {
+        args.push(path);
+    }
+    let output = runner
+        .run(&args, None, SECURITY_TIMEOUT)
+        .map_err(|_| "The macOS Keychain could not be read in time.".to_owned())?;
+    match output.status {
+        Some(0) => Ok(account_attribute(&output.stdout)),
+        Some(ITEM_NOT_FOUND_EXIT) => Ok(None),
+        Some(INTERACTION_NOT_ALLOWED_EXIT) => Err(interaction_not_allowed()),
+        _ => Err("The macOS Keychain could not be read.".into()),
+    }
+}
+
+/// `security find-generic-password` prints `"acct"<blob>="name"` and does not print the password
+/// unless `-g` or `-w` is passed. Neither is passed here.
+fn account_attribute(stdout: &[u8]) -> Option<String> {
+    const MARKER: &[u8] = b"\"acct\"<blob>=";
+    let start = stdout
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)?
+        + MARKER.len();
+    let rest = stdout[start..]
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map(|index| &stdout[start + index..])?;
+    if rest.first() != Some(&b'"') {
+        return None;
+    }
+    let mut account = Vec::new();
+    let mut bytes = rest[1..].iter().copied();
+    while let Some(byte) = bytes.next() {
+        if byte == b'\\' {
+            account.push(bytes.next()?);
+            continue;
+        }
+        if byte == b'"' {
+            let account = String::from_utf8(account).ok()?;
+            let account = account.trim();
+            return (!account.is_empty()).then(|| account.to_owned());
+        }
+        account.push(byte);
+    }
+    None
+}
+
 fn interaction_not_allowed() -> String {
     "The macOS Keychain could not be used because user interaction is not allowed.".to_owned()
 }
@@ -382,6 +448,19 @@ mod tests {
         ["find-generic-password", "-s", service, "-a", account, "-w"]
             .map(str::to_owned)
             .to_vec()
+    }
+
+    #[test]
+    fn account_attribute_is_the_quoted_acct_and_not_the_password() {
+        let sample = br#"
+keychain: "/Users/example/Library/Keychains/login.keychain-db"
+class: "genp"
+attributes:
+    "acct"<blob>="ya\"tm"
+    "svce"<blob>="Claude Code-credentials"
+"#;
+        assert_eq!(super::account_attribute(sample).as_deref(), Some("ya\"tm"));
+        assert!(super::account_attribute(b"\"svce\"<blob>=\"only-the-service\"").is_none());
     }
 
     #[test]

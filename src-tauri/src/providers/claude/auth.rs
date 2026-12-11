@@ -579,23 +579,20 @@ fn load_candidates_with_environment(
     };
     let load_keychain = || {
         let mut candidate = None;
+        let mut every_lookup_missed = true;
         for (service, account) in keychain_candidates(scope) {
-            let bytes = match read_keychain_password(&service, &account) {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => continue,
-                Err(error) => {
-                    note_keychain_error(&error);
-                    continue;
-                }
-            };
-            if let Some(credential) = parse_candidate(
-                &bytes,
-                CredentialSource::Keychain { service, account },
-                false,
-            ) {
+            if let Some(credential) =
+                take_keychain_login(service, account, &mut every_lookup_missed)
+            {
                 candidate = Some(credential);
                 break;
             }
+        }
+        // The names above can miss the item when the process user is not the account Claude
+        // stored. The item itself still names that account, and its password is not in this lookup.
+        #[cfg(target_os = "macos")]
+        if candidate.is_none() && every_lookup_missed {
+            candidate = discover_keychain_login(scope);
         }
         candidate
     };
@@ -815,10 +812,10 @@ pub fn claude_home() -> PathBuf {
         .unwrap_or_else(|| home_directory().join(".claude"))
 }
 
-fn keychain_candidates(scope: &ClaudeCredentialScope) -> Vec<(String, String)> {
+fn keychain_services(scope: &ClaudeCredentialScope) -> Vec<String> {
     let suffix = resolved_oauth_settings().3;
     let service = format!("Claude Code{suffix}-credentials");
-    let services = match scope {
+    match scope {
         ClaudeCredentialScope::Standard => {
             if let Some(config_dir) = env_text("CLAUDE_CONFIG_DIR") {
                 vec![scoped_keychain_service_name(&config_dir), service]
@@ -830,9 +827,12 @@ fn keychain_candidates(scope: &ClaudeCredentialScope) -> Vec<(String, String)> {
         ClaudeCredentialScope::ConfigDir {
             keychain_literal, ..
         } => vec![scoped_keychain_service_name(keychain_literal)],
-    };
+    }
+}
+
+fn keychain_candidates(scope: &ClaudeCredentialScope) -> Vec<(String, String)> {
     let accounts = keychain_accounts();
-    services
+    keychain_services(scope)
         .into_iter()
         .flat_map(|service| {
             accounts
@@ -938,6 +938,54 @@ fn note_keychain_error(error: &str) {
     {
         let _ = error;
     }
+}
+
+fn take_keychain_login(
+    service: String,
+    account: String,
+    every_lookup_missed: &mut bool,
+) -> Option<ClaudeCredential> {
+    let bytes = match read_keychain_password(&service, &account) {
+        Ok(Some(bytes)) => {
+            *every_lookup_missed = false;
+            bytes
+        }
+        Ok(None) => return None,
+        Err(error) => {
+            *every_lookup_missed = false;
+            note_keychain_error(&error);
+            return None;
+        }
+    };
+    parse_candidate(
+        &bytes,
+        CredentialSource::Keychain { service, account },
+        false,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn discover_keychain_login(scope: &ClaudeCredentialScope) -> Option<ClaudeCredential> {
+    let tried = keychain_accounts();
+    for service in keychain_services(scope) {
+        let account = match super::security_cli::find_account(&service) {
+            Ok(Some(account)) if !tried.iter().any(|tried| tried == &account) => account,
+            Ok(_) => continue,
+            Err(error) => {
+                note_keychain_error(&error);
+                continue;
+            }
+        };
+        crate::app_info!(
+            "auth:claude",
+            "keychain item is stored under account {account}"
+        );
+        let mut missed = true;
+        if let Some(credential) = take_keychain_login(service, account, &mut missed) {
+            return Some(credential);
+        }
+    }
+    None
 }
 
 fn env_text(name: &str) -> Option<String> {
