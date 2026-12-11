@@ -140,9 +140,22 @@ impl ClaudeCredential {
     }
 
     pub fn needs_refresh(&self, now_millis: i64) -> bool {
+        // A login can be stored with a refresh token and no access token. It has to be renewed
+        // before it can call the usage API.
+        if self.access_token().is_none() && self.refresh_token().is_some() {
+            return true;
+        }
         self.oauth
             .expires_at
             .is_some_and(|expires| expires - now_millis as f64 <= 5.0 * 60.0 * 1000.0)
+    }
+
+    fn refresh_token(&self) -> Option<&str> {
+        self.oauth
+            .refresh_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -708,11 +721,17 @@ fn parse_candidate(
 ) -> Option<ClaudeCredential> {
     let document = parse_credentials(bytes)?;
     let oauth = document.claude_ai_oauth.clone()?;
-    oauth
+    let has_access = oauth
         .access_token
         .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
+        .is_some_and(|value| !value.trim().is_empty());
+    let has_refresh = oauth
+        .refresh_token
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    if !has_access && !has_refresh {
+        return None;
+    }
     Some(ClaudeCredential {
         oauth,
         source,
@@ -1392,6 +1411,24 @@ mod tests {
 
         fs::write(root.join("Network").join("Cookies"), b"sqlite").unwrap();
         assert!(has_desktop_app_material_at(directory.path()));
+    }
+
+    #[test]
+    fn a_refresh_token_without_an_access_token_is_still_a_login() {
+        let credential = parse_candidate(
+            br#"{"claudeAiOauth":{"accessToken":"","refreshToken":"refresh-me","expiresAt":4000000000000,"scopes":["user:profile"]}}"#,
+            CredentialSource::Environment,
+            false,
+        )
+        .unwrap();
+        assert!(credential.access_token().is_none());
+        assert!(credential.needs_refresh(1_700_000_000_000));
+        assert!(parse_candidate(
+            br#"{"claudeAiOauth":{"accessToken":"  ","refreshToken":""}}"#,
+            CredentialSource::Environment,
+            false,
+        )
+        .is_none());
     }
 
     #[test]
