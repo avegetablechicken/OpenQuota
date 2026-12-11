@@ -1,8 +1,10 @@
 use std::{
+    future::{poll_fn, Future},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     },
+    task::Poll,
     thread,
     time::{Duration, Instant},
 };
@@ -395,6 +397,7 @@ struct SlowProvider {
 
 struct GatedProvider {
     id: &'static str,
+    joins_active_refresh: bool,
     calls: Arc<AtomicUsize>,
     active: Arc<AtomicUsize>,
     maximum: Arc<AtomicUsize>,
@@ -450,6 +453,10 @@ impl UsageProvider for GatedProvider {
 
     fn has_local_credentials(&self) -> bool {
         true
+    }
+
+    fn joins_active_refresh(&self) -> bool {
+        self.joins_active_refresh
     }
 
     fn refresh(&self) -> Result<ProviderSnapshot, ProviderError> {
@@ -531,6 +538,7 @@ impl UsageProvider for AccountSwitchProvider {
 
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         Ok(ProviderRefresh {
+            source: crate::models::SnapshotSource::Live,
             keep_previous_history: false,
             snapshot: test_snapshot("codex"),
             cache_identity: Some(self.identity.clone()),
@@ -604,6 +612,7 @@ impl UsageProvider for PreviewProvider {
     ) -> Result<ProviderRefresh, ProviderError> {
         self.previews_requested.fetch_add(1, Ordering::SeqCst);
         preview(ProviderRefresh {
+            source: crate::models::SnapshotSource::Live,
             keep_previous_history: false,
             snapshot: self.snapshot("preview", None),
             cache_identity: Some("server".into()),
@@ -611,6 +620,7 @@ impl UsageProvider for PreviewProvider {
         });
         self.wait_for_release();
         Ok(ProviderRefresh {
+            source: crate::models::SnapshotSource::Live,
             keep_previous_history: false,
             snapshot: self.snapshot("final", Some("fresh")),
             cache_identity: Some("server".into()),
@@ -887,6 +897,7 @@ fn zero_sessions_with_an_active_reset_stay_started_for_live_and_cached_data() {
             .apply_refresh_result(
                 &id,
                 Ok(ProviderRefresh {
+                    source: crate::models::SnapshotSource::Live,
                     keep_previous_history: false,
                     snapshot: snapshot.clone(),
                     cache_identity: None,
@@ -906,6 +917,7 @@ fn zero_sessions_with_an_active_reset_stay_started_for_live_and_cached_data() {
             .apply_refresh_result(
                 &id,
                 Ok(ProviderRefresh {
+                    source: crate::models::SnapshotSource::Live,
                     keep_previous_history: false,
                     snapshot,
                     cache_identity: None,
@@ -1034,6 +1046,7 @@ fn zero_sessions_without_an_active_reset_are_not_started() {
             .apply_refresh_result(
                 &id,
                 Ok(ProviderRefresh {
+                    source: crate::models::SnapshotSource::Live,
                     keep_previous_history: false,
                     snapshot,
                     cache_identity: None,
@@ -1084,6 +1097,7 @@ async fn a_refresh_using_previous_credentials_cannot_repopulate_a_cleared_connec
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let calls = Arc::new(AtomicUsize::new(0));
     let provider = Arc::new(GatedProvider {
+        joins_active_refresh: false,
         id: "sub2api",
         gate: gate.clone(),
         calls: calls.clone(),
@@ -1322,6 +1336,7 @@ fn timed_out_refresh_quarantines_the_late_worker_and_releases_waiters() {
     let calls = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let provider = Arc::new(GatedProvider {
+        joins_active_refresh: false,
         id: "slow",
         calls: calls.clone(),
         active: active.clone(),
@@ -1502,52 +1517,53 @@ fn cancelled_refresh_keeps_single_flight_until_blocking_worker_finishes() {
 }
 
 #[test]
-fn concurrent_forced_waiters_coalesce_one_follow_up() {
+fn concurrent_forced_waiters_coalesce_according_to_provider_policy() {
+    check_concurrent_forced_waiters(false, 2);
+    check_concurrent_forced_waiters(true, 1);
+}
+
+fn check_concurrent_forced_waiters(joins_active_refresh: bool, expected_calls: usize) {
     let directory = tempdir().unwrap();
     let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
     let calls = Arc::new(AtomicUsize::new(0));
     let active = Arc::new(AtomicUsize::new(0));
     let maximum = Arc::new(AtomicUsize::new(0));
-    let provider = Arc::new(SlowProvider {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let provider = Arc::new(GatedProvider {
         id: "lifecycle",
+        joins_active_refresh,
         calls: calls.clone(),
         active: active.clone(),
         maximum: maximum.clone(),
-        delay: Duration::from_millis(80),
+        gate: gate.clone(),
     }) as Arc<dyn UsageProvider>;
     let registry = Arc::new(ProviderRegistry::new(vec![provider]).unwrap());
     let service = Arc::new(ProviderService::new(registry, storage));
 
     tauri::async_runtime::block_on(async {
         tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
-            let first_service = service.clone();
-            let first = tauri::async_runtime::spawn(async move {
-                first_service.refresh("lifecycle", true).await
-            });
-            tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
-                while active.load(Ordering::SeqCst) == 0 {
-                    tokio::task::yield_now().await;
-                }
+            let mut first = std::pin::pin!(service.refresh("lifecycle", false));
+            let mut second = std::pin::pin!(service.refresh("lifecycle", true));
+            let mut third = std::pin::pin!(service.refresh("lifecycle", true));
+            poll_fn(|context| {
+                assert!(first.as_mut().poll(context).is_pending());
+                assert!(second.as_mut().poll(context).is_pending());
+                assert!(third.as_mut().poll(context).is_pending());
+                Poll::Ready(())
             })
-            .await
-            .expect("first refresh should start");
-            let second_service = service.clone();
-            let second = tauri::async_runtime::spawn(async move {
-                second_service.refresh("lifecycle", true).await
-            });
-            let third_service = service.clone();
-            let third = tauri::async_runtime::spawn(async move {
-                third_service.refresh("lifecycle", true).await
-            });
-            assert!(first.await.unwrap().error.is_none());
-            assert!(second.await.unwrap().error.is_none());
-            assert!(third.await.unwrap().error.is_none());
+            .await;
+            let (released, signal) = &*gate;
+            *released.lock().unwrap() = true;
+            signal.notify_all();
+            assert!(first.await.error.is_none());
+            assert!(second.await.error.is_none());
+            assert!(third.await.error.is_none());
         })
         .await
         .expect("coalesced refreshes should not deadlock");
     });
 
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
     assert_eq!(maximum.load(Ordering::SeqCst), 1);
 }
 
@@ -2131,6 +2147,7 @@ impl UsageProvider for ReviewRefreshProvider {
         });
         self.online_done.store(1, Ordering::SeqCst);
         Ok(ProviderRefresh {
+            source: crate::models::SnapshotSource::Live,
             keep_previous_history: false,
             snapshot,
             cache_identity: Some("new-identity".into()),
@@ -2310,6 +2327,7 @@ fn legacy_local_history_survives_online_commit_and_failed_scan() {
     service.apply_refresh_result(
         "codex",
         Ok(ProviderRefresh {
+            source: crate::models::SnapshotSource::Live,
             keep_previous_history: false,
             snapshot: test_snapshot("codex"),
             cache_identity: None,

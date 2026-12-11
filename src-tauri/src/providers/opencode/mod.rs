@@ -301,6 +301,7 @@ impl UsageProvider for OpenCodeProvider {
     fn refresh_for_service(&self) -> Result<crate::providers::ProviderRefresh, ProviderError> {
         let (snapshot, history_failed) = self.refresh_snapshot().map_err(ProviderError::from)?;
         Ok(crate::providers::ProviderRefresh {
+            source: crate::models::SnapshotSource::Live,
             snapshot,
             cache_identity: None,
             account: None,

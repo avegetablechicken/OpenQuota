@@ -762,6 +762,7 @@ impl UsageProvider for Sub2ApiProvider {
         let cache_identity = config.cache_key();
         let (mut snapshot, history_read) = self.read_with_preview(config, &|snapshot| {
             preview(super::ProviderRefresh {
+                source: crate::models::SnapshotSource::Live,
                 keep_previous_history: false,
                 snapshot,
                 cache_identity: Some(cache_identity.to_owned()),
@@ -776,6 +777,7 @@ impl UsageProvider for Sub2ApiProvider {
             );
         }
         Ok(super::ProviderRefresh {
+            source: crate::models::SnapshotSource::Live,
             keep_previous_history: !history_read,
             snapshot,
             cache_identity: Some(cache_identity.to_owned()),

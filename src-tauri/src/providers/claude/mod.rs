@@ -22,8 +22,11 @@ use crate::{
         ProviderNoticeTone, ProviderSnapshot, UsageHistories, UsagePeriodSelection,
     },
     pricing::{ModelPricing, PricingStore},
-    storage::Storage,
+    storage::{ClaudeRateLimit, Storage},
 };
+
+/// The least wait after each consecutive rate limit; a longer `Retry-After` wins.
+const RATE_LIMIT_BACKOFF_MINUTES: [i64; 5] = [5, 10, 20, 40, 60];
 
 pub(crate) fn definition() -> ProviderDefinition {
     ProviderDefinition {
@@ -196,7 +199,8 @@ pub struct ClaudeProvider {
     live_usage_lock: Mutex<()>,
     cached_credential_fingerprint: Mutex<Option<[u8; 32]>>,
     last_good: Mutex<Option<ProviderSnapshot>>,
-    rate_limited_until: Mutex<Option<chrono::DateTime<Utc>>>,
+    /// The current rate limit, read from storage for the account so it outlives a restart.
+    rate_limit: Mutex<Option<ClaudeRateLimit>>,
     /// Renewals that could not be saved. Their refresh tokens were spent, so each is used in
     /// place of its saved login while that still holds the spent token.
     unsaved_renewals: Mutex<Vec<UnsavedRenewal>>,
@@ -230,7 +234,7 @@ impl ClaudeProvider {
             live_usage_lock: Mutex::new(()),
             cached_credential_fingerprint: Mutex::new(None),
             last_good: Mutex::new(None),
-            rate_limited_until: Mutex::new(None),
+            rate_limit: Mutex::new(None),
             unsaved_renewals: Mutex::new(Vec::new()),
             reset_claims: Default::default(),
         }
@@ -398,39 +402,11 @@ impl ClaudeProvider {
             self.replace_live_usage_fingerprint(previous_fingerprint, credential.fingerprint());
         }
 
-        let cooldown_until = self
-            .rate_limited_until
-            .lock()
-            .ok()
-            .and_then(|value| *value)
-            .filter(|until| now < *until);
-        if let Some(until) = cooldown_until {
-            let retry = until.signed_duration_since(now).num_seconds().max(0) as u64;
-            if let Some(mut snapshot) = self.last_good.lock().ok().and_then(|value| value.clone()) {
-                snapshot.usage_histories = UsageHistories::default();
-                snapshot.warnings.push(
-                    "Claude live usage is rate limited; showing the last successful limits.".into(),
-                );
-                snapshot.notices = vec![rate_limit_notice(retry, true)];
-                return Ok(snapshot);
-            }
-            warnings.push(format!(
-                "Claude live usage is rate limited; retrying in about {}.",
-                retry_minutes(retry)
-            ));
-            return Ok(ProviderSnapshot {
-                upstream_provider_id: None,
-                accounts: None,
-                provider_id: self.provider_id().into(),
-                plan: plan_name(credential),
-                quotas: Vec::new(),
-                value_metrics: Vec::new(),
-                status_metrics: Vec::new(),
-                notices: vec![rate_limit_notice(retry, false)],
-                usage_histories: UsageHistories::default(),
-                warnings,
-                refreshed_at: now,
-            });
+        if let Some(limit) = self
+            .current_rate_limit(identity)
+            .filter(|limit| now < limit.retry_at)
+        {
+            return Ok(self.paused_snapshot(credential, warnings, identity, now, limit.retry_at));
         }
 
         let token = credential.access_token().ok_or(ClaudeError::NotLoggedIn)?;
@@ -456,36 +432,20 @@ impl ClaudeProvider {
             return Err(ClaudeError::CredentialsChanged);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
-            let retry = retry_after.unwrap_or(5 * 60).min(3600);
-            if let Ok(mut until) = self.rate_limited_until.lock() {
-                *until = Some(now + Duration::seconds(retry as i64));
+            let limit = next_rate_limit(now, retry_after, self.current_rate_limit(identity));
+            if let Ok(mut current) = self.rate_limit.lock() {
+                *current = Some(limit);
             }
-            if let Some(mut snapshot) = self.last_good.lock().ok().and_then(|value| value.clone()) {
-                snapshot.usage_histories = UsageHistories::default();
-                snapshot.warnings.push(format!(
-                    "Claude live usage is rate limited; retrying in about {}.",
-                    retry_minutes(retry)
-                ));
-                snapshot.notices = vec![rate_limit_notice(retry, true)];
-                return Ok(snapshot);
+            if let Some(identity) = identity {
+                if self
+                    .storage
+                    .save_claude_rate_limit(identity, limit)
+                    .is_err()
+                {
+                    crate::app_warn!("cache", "Claude rate limit could not be saved");
+                }
             }
-            warnings.push(format!(
-                "Claude live usage is rate limited; retrying in about {}.",
-                retry_minutes(retry)
-            ));
-            return Ok(ProviderSnapshot {
-                upstream_provider_id: None,
-                accounts: None,
-                provider_id: self.provider_id().into(),
-                plan: plan_name(credential),
-                quotas: Vec::new(),
-                value_metrics: Vec::new(),
-                status_metrics: Vec::new(),
-                notices: vec![rate_limit_notice(retry, false)],
-                usage_histories: UsageHistories::default(),
-                warnings,
-                refreshed_at: now,
-            });
+            return Ok(self.paused_snapshot(credential, warnings, identity, now, limit.retry_at));
         }
         let mut mapped = map_usage_at(status, &body, &credential.oauth, now)?;
         let last_good = self.last_good.lock().ok().and_then(|value| value.clone());
@@ -537,10 +497,99 @@ impl ClaudeProvider {
         if let Ok(mut last) = self.last_good.lock() {
             *last = Some(snapshot.clone());
         }
-        if let Ok(mut until) = self.rate_limited_until.lock() {
-            *until = None;
+        let was_limited = self
+            .rate_limit
+            .lock()
+            .ok()
+            .and_then(|mut current| current.take())
+            .is_some();
+        if let Some(identity) = identity.filter(|_| was_limited) {
+            if self
+                .storage
+                .clear_expired_claude_rate_limit(identity, now)
+                .is_err()
+            {
+                crate::app_warn!("cache", "Claude retry time could not be cleared");
+            }
         }
         Ok(snapshot)
+    }
+
+    /// The rate limit in effect, first read from storage for the account.
+    fn current_rate_limit(&self, identity: Option<&str>) -> Option<ClaudeRateLimit> {
+        let mut current = self.rate_limit.lock().ok()?;
+        if current.is_none() {
+            if let Some(identity) = identity {
+                *current = self
+                    .storage
+                    .load_claude_rate_limit(identity)
+                    .unwrap_or_else(|_| {
+                        crate::app_warn!("cache", "Claude rate limit could not be read");
+                        None
+                    });
+            }
+        }
+        *current
+    }
+
+    /// The reading while live usage is paused: the last successful limits, after a restart
+    /// those saved for the account, or none.
+    fn paused_snapshot(
+        &self,
+        credential: &ClaudeCredential,
+        mut warnings: Vec<String>,
+        identity: Option<&str>,
+        now: chrono::DateTime<Utc>,
+        retry_at: chrono::DateTime<Utc>,
+    ) -> ProviderSnapshot {
+        let retry = (retry_at
+            .signed_duration_since(now)
+            .num_milliseconds()
+            .max(1) as u64)
+            .div_ceil(1000);
+        warnings.push(format!(
+            "Claude live usage is rate limited; retrying in about {}.",
+            retry_minutes(retry)
+        ));
+        let saved = self.last_good.lock().ok().and_then(|mut last| {
+            if last.is_none() {
+                if let Some(identity) = identity {
+                    *last = self
+                        .storage
+                        .load_snapshot_for_identity(
+                            self.provider_id(),
+                            crate::providers::CacheIdentity::Resolved(identity),
+                        )
+                        .unwrap_or_else(|_| {
+                            crate::app_warn!("cache", "Claude saved quotas could not be read");
+                            None
+                        })
+                        .filter(|snapshot| {
+                            !snapshot.quotas.is_empty() || !snapshot.value_metrics.is_empty()
+                        });
+                }
+            }
+            last.clone()
+        });
+        if let Some(mut snapshot) = saved {
+            snapshot.usage_histories = UsageHistories::default();
+            snapshot.warnings = warnings;
+            snapshot.notices = vec![rate_limit_notice(retry, true)];
+            return snapshot;
+        }
+        ProviderSnapshot {
+            upstream_provider_id: None,
+            accounts: None,
+            provider_id: self.provider_id().into(),
+            plan: plan_name(credential),
+            quotas: Vec::new(),
+            value_metrics: Vec::new(),
+            status_metrics: Vec::new(),
+            notices: vec![rate_limit_notice(retry, false)],
+            usage_histories: UsageHistories::default(),
+            warnings,
+            refreshed_at: now,
+        }
     }
 
     /// Replaces each saved login that still holds a refresh token spent by an unsaved renewal
@@ -590,8 +639,8 @@ impl ClaudeProvider {
         if let Ok(mut last) = self.last_good.lock() {
             *last = None;
         }
-        if let Ok(mut until) = self.rate_limited_until.lock() {
-            *until = None;
+        if let Ok(mut current) = self.rate_limit.lock() {
+            *current = None;
         }
     }
 
@@ -613,6 +662,36 @@ impl ClaudeProvider {
             }
         }
     }
+}
+
+/// The wait after a rate limit: the server's `Retry-After`, but no less than the backoff for
+/// this many consecutive limits.
+fn next_rate_limit(
+    now: chrono::DateTime<Utc>,
+    retry_after: Option<u64>,
+    previous: Option<ClaudeRateLimit>,
+) -> ClaudeRateLimit {
+    let index = previous
+        .map_or(0, |limit| usize::from(limit.consecutive_limits))
+        .min(RATE_LIMIT_BACKOFF_MINUTES.len() - 1);
+    let minimum_retry_at = now + Duration::minutes(RATE_LIMIT_BACKOFF_MINUTES[index]);
+    let retry_at = retry_after
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .and_then(Duration::try_seconds)
+        .and_then(|wait| now.checked_add_signed(wait))
+        .map_or(minimum_retry_at, |server| server.max(minimum_retry_at));
+    ClaudeRateLimit {
+        retry_at,
+        consecutive_limits: (index + 1) as u8,
+    }
+}
+
+/// A reading shown while live usage is paused, served from saved state rather than Claude.
+fn is_paused_reading(snapshot: &ProviderSnapshot) -> bool {
+    snapshot
+        .notices
+        .iter()
+        .any(|notice| notice.id == "rateLimited")
 }
 
 fn rate_limit_notice(retry_seconds: u64, showing_stale_limits: bool) -> ProviderNotice {
@@ -729,7 +808,14 @@ fn provider_error(error: ClaudeError) -> crate::providers::ProviderError {
         ClaudeError::LocalUsage => Kind::LocalData,
         ClaudeError::AccountStore(_) => Kind::Internal,
     };
-    crate::providers::ProviderError::from_display(kind, error)
+    // The login changed under the refresh: the previous account's limits must not stay shown.
+    let account_changed = matches!(error, ClaudeError::AccountChanged);
+    let error = crate::providers::ProviderError::from_display(kind, error);
+    if account_changed {
+        error.without_snapshot()
+    } else {
+        error
+    }
 }
 
 impl crate::providers::UsageProvider for ClaudeProvider {
@@ -783,11 +869,24 @@ impl crate::providers::UsageProvider for ClaudeProvider {
         auth::has_local_credentials(&self.credential_scope)
     }
 
+    fn can_reuse_saved_snapshot(&self, snapshot: &ProviderSnapshot) -> bool {
+        self.account_identity.is_some()
+            && snapshot.notices.is_empty()
+            && (!snapshot.quotas.is_empty() || !snapshot.value_metrics.is_empty())
+            && self
+                .current_rate_limit(self.account_identity.as_deref())
+                .is_none()
+    }
+
+    fn joins_active_refresh(&self) -> bool {
+        true
+    }
+
     fn cache_identity(&self) -> crate::providers::CacheIdentity<'_> {
         self.account_identity
             .as_deref()
             .map(crate::providers::CacheIdentity::Resolved)
-            .unwrap_or(crate::providers::CacheIdentity::Unresolved)
+            .unwrap_or(crate::providers::CacheIdentity::Unavailable)
     }
 
     fn supports_account_names(&self) -> bool {
@@ -810,6 +909,11 @@ impl crate::providers::UsageProvider for ClaudeProvider {
         let (snapshot, identity) = self.refresh_inner().map_err(provider_error)?;
         Ok(crate::providers::ProviderRefresh {
             keep_previous_history: false,
+            source: if is_paused_reading(&snapshot) {
+                crate::models::SnapshotSource::Cache
+            } else {
+                crate::models::SnapshotSource::Live
+            },
             snapshot,
             cache_identity: identity.clone(),
             account: identity.map(|identity| crate::providers::AccountRefresh {
@@ -844,8 +948,10 @@ mod tests {
     use super::{
         auth::{ClaudeCredentialScope, ClaudeOAuthConfig},
         client::ClaudeClient,
-        rate_limit_notice, ClaudeError, ClaudeProvider,
+        is_paused_reading, next_rate_limit, rate_limit_notice, ClaudeError, ClaudeProvider,
+        ClaudeRateLimit,
     };
+    use crate::providers::UsageProvider;
 
     fn credential_json(access: &str, refresh: &str, plan: &str) -> String {
         format!(
@@ -887,6 +993,121 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_rate_limits_back_off_unless_the_server_asks_for_longer() {
+        let now = Utc::now();
+        let mut previous = None;
+        for minutes in [5, 10, 20, 40, 60, 60] {
+            let limit = next_rate_limit(now, Some(1), previous);
+            assert_eq!(limit.retry_at, now + Duration::minutes(minutes));
+            previous = Some(limit);
+        }
+        assert_eq!(previous.unwrap().consecutive_limits, 5);
+        let server = next_rate_limit(now, Some(2 * 60 * 60), None);
+        assert_eq!(server.retry_at, now + Duration::hours(2));
+        assert_eq!(server.consecutive_limits, 1);
+    }
+
+    #[test]
+    fn a_rate_limit_outlives_a_restart_and_shows_the_saved_limits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let directory = tempdir().unwrap();
+        let account_root = directory.path().join("account");
+        fs::create_dir_all(&account_root).unwrap();
+        fs::write(
+            account_root.join(".credentials.json"),
+            credential_json("account-a", "refresh-a", "max"),
+        )
+        .unwrap();
+        fs::write(
+            account_root.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"account-a"}}"#,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let served = requests.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = read_request(&mut stream);
+                served.fetch_add(1, Ordering::SeqCst);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+            }
+        });
+        let config = ClaudeOAuthConfig {
+            usage_url: format!("{base}/usage"),
+            refresh_url: format!("{base}/token"),
+            client_id: "test-client".into(),
+        };
+
+        let provider = isolated_provider(directory.path(), &account_root);
+        let identity = provider.account_identity.clone().unwrap();
+        let mut saved = ProviderSnapshot {
+            upstream_provider_id: None,
+            accounts: None,
+            provider_id: "claude".into(),
+            plan: Some("Max".into()),
+            quotas: Vec::new(),
+            value_metrics: Vec::new(),
+            status_metrics: Vec::new(),
+            notices: Vec::new(),
+            usage_histories: Default::default(),
+            warnings: Vec::new(),
+            refreshed_at: Utc::now() - Duration::hours(1),
+        };
+        saved.quotas.push(crate::models::QuotaWindow {
+            clock_offset_seconds: None,
+            id: "session".into(),
+            label: "Session".into(),
+            used_percent: 42.0,
+            resets_at: None,
+            period_seconds: 5 * 60 * 60,
+            format: Default::default(),
+            used_value: None,
+            limit_value: None,
+            unit: None,
+            estimated: false,
+            source_note: None,
+        });
+        provider
+            .storage
+            .save_snapshot_for_identity(&saved, Some(&identity))
+            .unwrap();
+
+        let (paused, _) = provider.refresh_inner_with_config(&config).unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert!(is_paused_reading(&paused));
+        assert_eq!(paused.quotas[0].used_percent, 42.0);
+        let limit = provider
+            .storage
+            .load_claude_rate_limit(&identity)
+            .unwrap()
+            .unwrap();
+        assert_eq!(limit.consecutive_limits, 1);
+        assert!(limit.retry_at > Utc::now() + Duration::minutes(4));
+
+        // After a restart the saved wait still holds, so Claude is not asked again.
+        let restarted = isolated_provider(directory.path(), &account_root);
+        assert!(!restarted.can_reuse_saved_snapshot(&saved));
+        let (paused, _) = restarted.refresh_inner_with_config(&config).unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert!(is_paused_reading(&paused));
+        assert_eq!(paused.quotas[0].used_percent, 42.0);
+        assert_eq!(
+            *restarted.rate_limit.lock().unwrap(),
+            Some(ClaudeRateLimit {
+                retry_at: limit.retry_at,
+                consecutive_limits: 1
+            })
+        );
+    }
+
+    #[test]
     fn account_change_clears_live_usage_and_rate_limit_cache() {
         let directory = tempdir().unwrap();
         let storage = Arc::new(Storage::open(&directory.path().join("openquota.db")).unwrap());
@@ -913,14 +1134,17 @@ mod tests {
 
         provider.activate_live_usage_cache([1; 32]);
         *provider.last_good.lock().unwrap() = Some(snapshot);
-        *provider.rate_limited_until.lock().unwrap() = Some(Utc::now() + Duration::minutes(5));
+        *provider.rate_limit.lock().unwrap() = Some(ClaudeRateLimit {
+            retry_at: Utc::now() + Duration::minutes(5),
+            consecutive_limits: 1,
+        });
         provider.activate_live_usage_cache([1; 32]);
         assert!(provider.last_good.lock().unwrap().is_some());
-        assert!(provider.rate_limited_until.lock().unwrap().is_some());
+        assert!(provider.rate_limit.lock().unwrap().is_some());
 
         provider.activate_live_usage_cache([2; 32]);
         assert!(provider.last_good.lock().unwrap().is_none());
-        assert!(provider.rate_limited_until.lock().unwrap().is_none());
+        assert!(provider.rate_limit.lock().unwrap().is_none());
     }
 
     #[test]

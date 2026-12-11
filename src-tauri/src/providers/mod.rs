@@ -66,6 +66,7 @@ pub enum CacheIdentity<'a> {
     Unscoped,
     Resolved(&'a str),
     Unresolved,
+    Unavailable,
 }
 
 pub struct AccountRefresh {
@@ -76,6 +77,7 @@ pub struct AccountRefresh {
 
 pub struct ProviderRefresh {
     pub snapshot: ProviderSnapshot,
+    pub source: crate::models::SnapshotSource,
     pub cache_identity: Option<String>,
     pub account: Option<AccountRefresh>,
     /// The usage history could not be read this time: keep the cached history of the same cache
@@ -87,7 +89,7 @@ impl<'a> CacheIdentity<'a> {
     pub fn resolved_value(self) -> Option<&'a str> {
         match self {
             Self::Resolved(value) => Some(value),
-            Self::Unscoped | Self::Unresolved => None,
+            Self::Unscoped | Self::Unresolved | Self::Unavailable => None,
         }
     }
 }
@@ -97,6 +99,7 @@ impl<'a> CacheIdentity<'a> {
 pub struct ProviderError {
     kind: ProviderErrorKind,
     message: String,
+    discard_snapshot: bool,
 }
 
 impl ProviderError {
@@ -104,6 +107,7 @@ impl ProviderError {
         Self {
             kind,
             message: message.into(),
+            discard_snapshot: false,
         }
     }
 
@@ -113,6 +117,15 @@ impl ProviderError {
 
     pub fn kind(&self) -> ProviderErrorKind {
         self.kind
+    }
+
+    pub fn without_snapshot(mut self) -> Self {
+        self.discard_snapshot = true;
+        self
+    }
+
+    pub fn discards_snapshot(&self) -> bool {
+        self.discard_snapshot
     }
 }
 
@@ -180,11 +193,20 @@ pub trait UsageProvider: Send + Sync {
         false
     }
 
+    fn can_reuse_saved_snapshot(&self, _snapshot: &ProviderSnapshot) -> bool {
+        false
+    }
+
+    fn joins_active_refresh(&self) -> bool {
+        false
+    }
+
     fn refresh_for_service(&self) -> Result<ProviderRefresh, ProviderError> {
         let snapshot = self.refresh()?;
         Ok(ProviderRefresh {
             keep_previous_history: false,
             snapshot,
+            source: crate::models::SnapshotSource::Live,
             cache_identity: self.cache_identity().resolved_value().map(str::to_owned),
             account: None,
         })

@@ -601,6 +601,7 @@ impl crate::providers::UsageProvider for CursorProvider {
         // A history that could not be read is left out; the cached one stays.
         let keep_previous_history = snapshot.usage_histories.account.is_none();
         Ok(crate::providers::ProviderRefresh {
+            source: crate::models::SnapshotSource::Live,
             snapshot,
             cache_identity: self.cache_identity().resolved_value().map(str::to_owned),
             account: None,

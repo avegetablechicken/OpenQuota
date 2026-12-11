@@ -168,12 +168,27 @@ impl ProviderService {
     ) -> Self {
         let mut states = BTreeMap::new();
         let mut refresh_flights = HashMap::new();
+        let mut last_live_refresh = HashMap::new();
         for definition in &registry.catalog().providers {
             let id = definition.id.clone();
             let mut state =
                 match storage.load_snapshot_for_identity(&id, registry.cache_identity(&id)) {
                     Ok(Some(mut snapshot)) => {
                         crate::app_debug!("cache", "loaded cached snapshot for {id}");
+                        // A recent reading the provider can stand behind counts as this
+                        // session's, so a restart does not ask again within the interval.
+                        let recent_read = (Utc::now() - snapshot.refreshed_at)
+                            .to_std()
+                            .ok()
+                            .filter(|age| *age < REFRESH_INTERVAL)
+                            .and_then(|age| Instant::now().checked_sub(age));
+                        if let Some(last_read) = recent_read.filter(|_| {
+                            registry.runtime(&id).is_some_and(|provider| {
+                                provider.can_reuse_saved_snapshot(&snapshot)
+                            })
+                        }) {
+                            last_live_refresh.insert(id.clone(), last_read);
+                        }
                         crate::providers::sub2api::restore_subscription_windows(&mut snapshot);
                         normalize_quota_availability(definition, &mut snapshot);
                         ProviderViewState::from_cache(snapshot)
@@ -211,7 +226,7 @@ impl ProviderService {
             storage,
             states: RwLock::new(states),
             refresh_flights,
-            last_live_refresh: Mutex::new(HashMap::new()),
+            last_live_refresh: Mutex::new(last_live_refresh),
             last_failed_refresh: Mutex::new(HashMap::new()),
             last_full_refresh_at: RwLock::new(None),
             refresh_interval: RwLock::new(REFRESH_INTERVAL),
@@ -318,7 +333,7 @@ impl ProviderService {
     }
 
     pub async fn refresh(self: &Arc<Self>, provider_id: &str, force: bool) -> ProviderViewState {
-        if self.registry.runtime(provider_id).is_none() {
+        let Some(provider) = self.registry.runtime(provider_id) else {
             crate::app_error!(
                 "refresh",
                 "refresh requested for unknown provider {provider_id}"
@@ -370,7 +385,7 @@ impl ProviderService {
                 );
                 drop(flight_state);
                 return self.provider_state(provider_id);
-            } else if force {
+            } else if force && !provider.joins_active_refresh() {
                 let generation = flight_state
                     .attempt_generation
                     .expect("active refresh generation must exist")
@@ -543,10 +558,15 @@ impl ProviderService {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
                 if flight_state.data_revision == data_revision {
+                    let refreshed_live = refresh_result
+                        .as_ref()
+                        .is_ok_and(|refresh| refresh.source == SnapshotSource::Live);
                     let state = self.apply_refresh_result(&provider_id, refresh_result);
                     if state.error.is_none() {
-                        if let Ok(mut last) = self.last_live_refresh.lock() {
-                            last.insert(provider_id.clone(), Instant::now());
+                        if refreshed_live {
+                            if let Ok(mut last) = self.last_live_refresh.lock() {
+                                last.insert(provider_id.clone(), Instant::now());
+                            }
                         }
                         if let Ok(mut failures) = self.last_failed_refresh.lock() {
                             failures.remove(&provider_id);
@@ -779,14 +799,17 @@ impl ProviderService {
                         .is_err()
                 })
             });
+        // A reading the provider served from its saved state is not persisted again.
         let cache_error = !account_error
             && result.as_ref().ok().is_some_and(|refresh| {
-                self.storage
-                    .save_snapshot_for_identity(
-                        &refresh.snapshot,
-                        refresh.cache_identity.as_deref(),
-                    )
-                    .is_err()
+                refresh.source == SnapshotSource::Live
+                    && self
+                        .storage
+                        .save_snapshot_for_identity(
+                            &refresh.snapshot,
+                            refresh.cache_identity.as_deref(),
+                        )
+                        .is_err()
             });
         if account_error {
             crate::app_warn!(
@@ -795,7 +818,10 @@ impl ProviderService {
             );
         } else if cache_error {
             crate::app_warn!("cache", "snapshot for {provider_id} could not be persisted");
-        } else if result.is_ok() {
+        } else if result
+            .as_ref()
+            .is_ok_and(|refresh| refresh.source == SnapshotSource::Live)
+        {
             crate::app_debug!("cache", "snapshot for {provider_id} persisted");
         }
         let result = if account_error {
@@ -804,7 +830,7 @@ impl ProviderService {
                 "The refreshed account state could not be saved.",
             ))
         } else {
-            result.map(|refresh| refresh.snapshot)
+            result
         };
         self.update_state(provider_id, |state| {
             merge_refresh_result(state, result);

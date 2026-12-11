@@ -602,6 +602,7 @@ impl crate::providers::UsageProvider for CodexProvider {
         Ok(crate::providers::ProviderRefresh {
             keep_previous_history: false,
             snapshot,
+            source: crate::models::SnapshotSource::Live,
             cache_identity: identity.clone(),
             account: identity.map(|identity| crate::providers::AccountRefresh {
                 family: "codex",

@@ -1692,6 +1692,7 @@ async fn failed_refresh_preserves_all_cached_accounts_on_disk_and_recovers() {
                 .read_with_preview(&self.config, &|_| {})
                 .map_err(ProviderError::from)?;
             Ok(ProviderRefresh {
+                source: crate::models::SnapshotSource::Live,
                 snapshot,
                 cache_identity: self.cache_identity().resolved_value().map(str::to_owned),
                 account: None,

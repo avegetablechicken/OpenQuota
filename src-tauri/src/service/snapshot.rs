@@ -8,7 +8,7 @@ use crate::{
         SnapshotSource,
     },
     policy::{FAST_REFRESH_INTERVAL, REFRESH_INTERVAL, STALE_AFTER},
-    providers::{ProviderError, ProviderRegistry},
+    providers::{ProviderError, ProviderRefresh, ProviderRegistry},
 };
 
 use super::UsageViewState;
@@ -330,17 +330,25 @@ fn snapshot_contract_error() -> ProviderError {
 
 pub(super) fn merge_refresh_result(
     state: &mut ProviderViewState,
-    result: Result<ProviderSnapshot, ProviderError>,
+    result: Result<ProviderRefresh, ProviderError>,
 ) {
     match result {
-        Ok(snapshot) => {
-            state.snapshot = Some(snapshot);
-            state.source = SnapshotSource::Live;
+        Ok(refresh) => {
+            // Saved quotas a provider shows in place of a live reading are stale.
+            state.stale = refresh.source == SnapshotSource::Cache
+                && (!refresh.snapshot.quotas.is_empty()
+                    || !refresh.snapshot.value_metrics.is_empty());
+            state.snapshot = Some(refresh.snapshot);
+            state.source = refresh.source;
             state.error = None;
             state.error_kind = None;
-            state.stale = false;
         }
         Err(error) => {
+            if error.discards_snapshot() {
+                state.snapshot = None;
+                state.source = SnapshotSource::None;
+                state.stale = false;
+            }
             state.error_kind = Some(error.kind());
             state.error = Some(error.to_string());
         }
@@ -349,7 +357,7 @@ pub(super) fn merge_refresh_result(
 }
 
 pub(super) fn update_staleness_from_snapshot_age(state: &mut ProviderViewState) {
-    state.stale = state.snapshot.as_ref().is_some_and(|snapshot| {
+    state.stale |= state.snapshot.as_ref().is_some_and(|snapshot| {
         let refreshed_at = if snapshot.refreshed_at == chrono::DateTime::UNIX_EPOCH {
             snapshot
                 .usage_histories
