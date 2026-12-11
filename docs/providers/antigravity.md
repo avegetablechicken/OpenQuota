@@ -29,6 +29,16 @@ Sign in through Antigravity or run `agy`. OpenQuota reuses Antigravity's locally
 and can also discover a compatible running Antigravity language server. No API key needs to be added
 to OpenQuota.
 
+On Linux, `agy` keeps its sign-in in the Secret Service item `gemini`/`antigravity` or in
+`~/.gemini/antigravity-cli/antigravity-oauth-token`, and OpenQuota reads them in the same order,
+judged from its own environment. The file alone is used when `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`,
+in an SSH session, without a D-Bus session bus, in a container or WSL, or within an hour of a
+keyring timeout `agy` recorded. Otherwise the Secret Service item comes first, and the file is used
+only when the item holds no usable sign-in or does not answer within five seconds. A renewed access
+token is written back to the place it was read from. Because the order depends on the environment,
+an `agy` you only run over SSH may use a different sign-in from the one OpenQuota sees on the
+desktop.
+
 Local usage is read from Antigravity's conversation transcripts under `~/.gemini/antigravity/brain/`
 and `~/.gemini/antigravity-cli/brain/` (or `ANTIGRAVITY_HOME` / `ANTIGRAVITY_DATA_DIR` when set),
 Gemini CLI session logs under `~/.gemini/tmp/*/chats/` (or `GEMINI_CLI_HOME` when set, skipping

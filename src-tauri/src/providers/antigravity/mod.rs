@@ -1,3 +1,4 @@
+mod agy_storage;
 mod auth;
 mod client;
 mod discovery;

@@ -145,7 +145,8 @@ pub trait SharedLogin: Send + Sync {
 }
 
 /// The generic password `gemini`/`antigravity` in the system credential store. On macOS it is
-/// kept through `/usr/bin/security`, as `agy` keeps it (see `security_cli`).
+/// kept through `/usr/bin/security`, as `agy` keeps it (see `security_cli`). On Linux `agy` takes
+/// it or its login file in its own order, which this follows (see `agy_storage`).
 pub struct SystemLogin;
 
 #[cfg(target_os = "macos")]
@@ -159,8 +160,34 @@ impl SharedLogin for SystemLogin {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl SharedLogin for SystemLogin {
+    fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        read_generic_password("gemini", "antigravity")
+    }
+
+    fn write(&self, value: &[u8]) -> Result<(), String> {
+        write_generic_password("gemini", "antigravity", value)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SharedLogin for SystemLogin {
+    fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        super::agy_storage::AgyLogin::system(std::sync::Arc::new(SecretServiceItem)).read()
+    }
+
+    fn write(&self, value: &[u8]) -> Result<(), String> {
+        super::agy_storage::AgyLogin::system(std::sync::Arc::new(SecretServiceItem)).write(value)
+    }
+}
+
+/// The Secret Service item `agy` keeps through go-keyring.
+#[cfg(target_os = "linux")]
+struct SecretServiceItem;
+
+#[cfg(target_os = "linux")]
+impl SharedLogin for SecretServiceItem {
     fn read(&self) -> Result<Option<Vec<u8>>, String> {
         read_generic_password("gemini", "antigravity")
     }
