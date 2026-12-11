@@ -205,43 +205,161 @@ fn mac_menu_bar_presentation(
     }
 }
 
+/// The height of every OpenQuota menu bar icon, in points.
+#[cfg(target_os = "macos")]
+const MENU_BAR_ICON_POINTS: f64 = 18.0;
+
+/// The display density the menu bar icon was last drawn at, as `f64` bits; 0 before the first.
+#[cfg(target_os = "macos")]
+static DRAWN_PIXELS_PER_POINT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(target_os = "macos")]
 fn apply_mac_menu_bar_presentation(
     tray: &tauri::tray::TrayIcon,
     presentation: MacMenuBarPresentation,
 ) {
-    match presentation.icon {
-        MacMenuBarIcon::Mark => {
-            // An empty value explicitly clears stale native text before the fallback mark is shown.
-            if tray.set_title(Some("")).is_err() {
-                crate::app_warn!("tray", "macOS menu bar title clear failed");
-            }
-            if tray.set_icon_templated(Some(mark_icon())).is_err() {
-                crate::app_warn!("tray", "macOS menu bar icon update failed");
-            }
-        }
-        MacMenuBarIcon::Text(groups) => {
-            // Text is one template strip image (provider marks + values), matching the single native
-            // status-item ownership model while allowing each provider to keep its visual identity.
-            if tray.set_title(Some("")).is_err() {
-                crate::app_warn!("tray", "macOS menu bar title clear failed");
-            }
-            let icon = crate::menu_bar::text_icon(&groups).unwrap_or_else(mark_icon);
-            if tray.set_icon_templated(Some(icon)).is_err() {
-                crate::app_warn!("tray", "macOS menu bar icon update failed");
-            }
-        }
-        MacMenuBarIcon::Bars(bar_groups) => {
-            // Clear Text before installing Bars so no stale value can remain beside the compact glyph.
-            if tray.set_title(Some("")).is_err() {
-                crate::app_warn!("tray", "macOS menu bar title clear failed");
-            }
-            let icon = crate::menu_bar::bar_strip_icon(&bar_groups).unwrap_or_else(mark_icon);
-            if tray.set_icon_templated(Some(icon)).is_err() {
-                crate::app_warn!("tray", "macOS menu bar icon update failed");
-            }
-        }
+    // An empty title explicitly clears stale native text before the strip or mark is shown.
+    if tray.set_title(Some("")).is_err() {
+        crate::app_warn!("tray", "macOS menu bar title clear failed");
     }
+    let pixels_per_point = menu_bar_pixels_per_point(tray);
+    // Text and Bars are one template strip (provider marks + values or bars), matching the single
+    // native status-item ownership model while each provider keeps its visual identity.
+    let strip = match presentation.icon {
+        MacMenuBarIcon::Mark => None,
+        MacMenuBarIcon::Text(groups) => crate::menu_bar::text_icon(&groups, pixels_per_point),
+        MacMenuBarIcon::Bars(bar_groups) => {
+            crate::menu_bar::bar_strip_icon(&bar_groups, pixels_per_point)
+        }
+    };
+    let (icon, icon_pixels_per_point) = match strip {
+        Some(strip) => (strip, pixels_per_point),
+        None => {
+            let mark = mac_mark_icon(pixels_per_point);
+            let density = f64::from(mark.height()) / MENU_BAR_ICON_POINTS;
+            (mark, density)
+        }
+    };
+    if set_menu_bar_icon(tray, icon, icon_pixels_per_point).is_err() {
+        crate::app_warn!("tray", "macOS menu bar icon update failed");
+        return;
+    }
+    DRAWN_PIXELS_PER_POINT.store(
+        pixels_per_point.to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The backing scale of the display that shows the menu bar item, or of the main display before
+/// the item has a window. Retina when neither can be read.
+#[cfg(target_os = "macos")]
+fn menu_bar_pixels_per_point(tray: &tauri::tray::TrayIcon) -> f64 {
+    tray.with_inner_tray_icon(|inner| {
+        let mtm = objc2::MainThreadMarker::new()?;
+        let window = inner
+            .ns_status_item()
+            .and_then(|item| item.button(mtm))
+            .and_then(|button| button.window());
+        match window {
+            Some(window) => Some(window.backingScaleFactor()),
+            None => {
+                objc2_app_kit::NSScreen::mainScreen(mtm).map(|screen| screen.backingScaleFactor())
+            }
+        }
+    })
+    .ok()
+    .flatten()
+    .filter(|scale| scale.is_finite() && *scale >= 1.0)
+    .unwrap_or(2.0)
+}
+
+/// The smallest bundled mark that covers 18pt at this density, so AppKit only scales it down.
+#[cfg(target_os = "macos")]
+fn mac_mark_icon(pixels_per_point: f64) -> Image<'static> {
+    let source: &[u8] = if MENU_BAR_ICON_POINTS * pixels_per_point <= 32.0 {
+        include_bytes!("../icons/32x32.png")
+    } else {
+        include_bytes!("../icons/128x128.png")
+    };
+    Image::from_bytes(source).expect("bundled OpenQuota tray mark must be a valid PNG")
+}
+
+/// Sets a template menu bar icon whose bitmap has `pixels_per_point` pixels per point.
+///
+/// tray-icon 0.25 and later size an icon by its pixels divided by its scale factor, which
+/// Tauri's images do not carry, so the icon is handed to tray-icon directly.
+#[cfg(target_os = "macos")]
+fn set_menu_bar_icon(
+    tray: &tauri::tray::TrayIcon,
+    icon: Image<'_>,
+    pixels_per_point: f64,
+) -> Result<(), ()> {
+    let icon = ::tray_icon::Icon::from_rgba_with_scale(
+        icon.rgba().to_vec(),
+        icon.width(),
+        icon.height(),
+        pixels_per_point,
+    )
+    .map_err(|_| ())?;
+    match tray.with_inner_tray_icon(move |inner| inner.set_icon_templated(Some(icon)).is_ok()) {
+        Ok(true) => Ok(()),
+        _ => Err(()),
+    }
+}
+
+/// Redraws the menu bar icon when its display's density changes: a resolution or display
+/// arrangement change, or the menu bar moving to a display with another backing scale.
+#[cfg(target_os = "macos")]
+pub fn watch_display_density(app: &AppHandle) {
+    use objc2_app_kit::{
+        NSApplicationDidChangeScreenParametersNotification,
+        NSWindowDidChangeBackingPropertiesNotification,
+    };
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: AppKit exports these names for the life of the process.
+    let names = unsafe {
+        [
+            NSApplicationDidChangeScreenParametersNotification,
+            NSWindowDidChangeBackingPropertiesNotification,
+        ]
+    };
+    for name in names {
+        let app = app.clone();
+        let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+            let app = app.clone();
+            // Redrawing reads the tray on the main thread, which is delivering this notification.
+            tauri::async_runtime::spawn_blocking(move || redraw_for_display_density(&app));
+        });
+        // SAFETY: the block ignores the notification and only schedules work on another thread;
+        // a nil object and queue observe every sender on the posting (main) thread.
+        let observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        // The observer stays registered for the life of the app.
+        std::mem::forget(observer);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn redraw_for_display_density(app: &AppHandle) {
+    use std::sync::{atomic::Ordering, Arc};
+
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let drawn = f64::from_bits(DRAWN_PIXELS_PER_POINT.load(Ordering::Relaxed));
+    if menu_bar_pixels_per_point(&tray) == drawn {
+        return;
+    }
+    let (Some(service), Some(settings)) = (
+        app.try_state::<Arc<crate::service::ProviderService>>(),
+        app.try_state::<Arc<crate::settings::SettingsService>>(),
+    ) else {
+        return;
+    };
+    update(app, &service.state(), &settings.get(), settings.registry());
 }
 
 /// The metrics each group actually draws in the menu bar for the given style.
@@ -751,6 +869,7 @@ fn format_tokens(tokens: u64) -> String {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn mark_icon() -> Image<'static> {
     Image::from_bytes(include_bytes!("../icons/32x32.png"))
         .expect("bundled OpenQuota tray mark must be a valid PNG")
@@ -1388,8 +1507,8 @@ mod tests {
                     );
                 }
             } else {
-                let text = crate::menu_bar::text_icon(&text_groups(&groups)).unwrap();
-                let bars = crate::menu_bar::bar_strip_icon(&bar_groups(&groups)).unwrap();
+                let text = crate::menu_bar::text_icon(&text_groups(&groups), 2.0).unwrap();
+                let bars = crate::menu_bar::bar_strip_icon(&bar_groups(&groups), 2.0).unwrap();
                 assert!(text.width() > previous_text_width);
                 assert!(bars.width() > previous_bar_width);
                 previous_text_width = text.width();

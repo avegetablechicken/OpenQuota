@@ -57,9 +57,12 @@ block2 = "0.6"
 objc2 = "0.6"
 # The tray's status item: its button's action, and on macOS 27 its expanded
 # interface session and detached menu (see build.rs).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSGeometry", "NSProcessInfo", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSBundle", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSProcessInfo", "NSString"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
+# Tauri's tray images carry no scale factor; menu bar icons are set with the display's (see
+# tray_presentation.rs). Keep this on the release Tauri itself depends on.
+tray-icon = { version = "0.27", default-features = false }
 fontdue = { version = "0.9.3", default-features = false, features = ["std"] }
 ipnet = "2"
 security-core-foundation = { package = "core-foundation", version = "0.10" }

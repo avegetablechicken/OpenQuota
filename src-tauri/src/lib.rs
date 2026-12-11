@@ -391,7 +391,11 @@ pub fn run() {
             if tray_installed {
                 tray::spawn_status_notifier_monitor(app.handle().clone());
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
+            if tray_installed {
+                tray_presentation::watch_display_density(app.handle());
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let _ = tray_installed;
 
             tray_presentation::update(

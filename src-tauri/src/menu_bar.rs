@@ -16,6 +16,8 @@ const ICON_POINTS: f32 = 18.0;
 const ICON_SCALE: f32 = ICON_SIZE as f32 / ICON_POINTS;
 pub const MAX_BARS: usize = 4;
 
+/// The strips are laid out in half points, the units of a Retina bitmap. A strip is 18pt tall.
+const UNITS_PER_POINT: f32 = 2.0;
 const TEXT_HEIGHT: u32 = 36;
 const OUTER_PADDING: f32 = 2.0;
 const GROUP_GAP: f32 = 22.0;
@@ -65,14 +67,14 @@ pub struct BarGroup {
     pub fractions: Vec<f64>,
 }
 
-pub fn text_icon(groups: &[TextGroup]) -> Option<Image<'static>> {
-    let strip = render_text_strip(groups)?;
-    Some(Image::new_owned(strip.rgba, strip.width, TEXT_HEIGHT))
+/// The text strip, drawn at `pixels_per_point`, the backing scale of the menu bar's display.
+pub fn text_icon(groups: &[TextGroup], pixels_per_point: f64) -> Option<Image<'static>> {
+    render_text_strip(groups, pixels_per_point).map(RenderedStrip::into_image)
 }
 
-pub fn bar_strip_icon(groups: &[BarGroup]) -> Option<Image<'static>> {
-    let strip = render_bar_strip(groups)?;
-    Some(Image::new_owned(strip.rgba, strip.width, TEXT_HEIGHT))
+/// The bar strip, drawn at `pixels_per_point`, the backing scale of the menu bar's display.
+pub fn bar_strip_icon(groups: &[BarGroup], pixels_per_point: f64) -> Option<Image<'static>> {
+    render_bar_strip(groups, pixels_per_point).map(RenderedStrip::into_image)
 }
 
 #[cfg(test)]
@@ -83,6 +85,58 @@ pub fn bar_icon(fractions: &[f64]) -> Image<'static> {
 struct RenderedStrip {
     rgba: Vec<u8>,
     width: u32,
+    height: u32,
+}
+
+impl RenderedStrip {
+    fn into_image(self) -> Image<'static> {
+        Image::new_owned(self.rgba, self.width, self.height)
+    }
+}
+
+/// A strip bitmap that takes layout units and draws them at the display's pixel density.
+struct Canvas {
+    pixmap: Pixmap,
+    /// Pixels per layout unit.
+    scale: f32,
+}
+
+impl Canvas {
+    fn new(width: f32, pixels_per_point: f64) -> Self {
+        let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+            pixels_per_point as f32 / UNITS_PER_POINT
+        } else {
+            1.0
+        };
+        let pixels = |units: f32| (units * scale).ceil().max(1.0) as u32;
+        let pixmap = Pixmap::new(pixels(width), pixels(TEXT_HEIGHT as f32))
+            .expect("menu bar strip dimensions are valid");
+        Self { pixmap, scale }
+    }
+
+    fn device(&self, transform: Transform) -> Transform {
+        transform.post_scale(self.scale, self.scale)
+    }
+
+    fn fill_path(&mut self, path: &Path, paint: &Paint, transform: Transform) {
+        let transform = self.device(transform);
+        self.pixmap
+            .fill_path(path, paint, FillRule::Winding, transform, None);
+    }
+
+    fn stroke_path(&mut self, path: &Path, paint: &Paint, stroke: &Stroke, transform: Transform) {
+        let transform = self.device(transform);
+        self.pixmap
+            .stroke_path(path, paint, stroke, transform, None);
+    }
+
+    fn into_strip(self) -> RenderedStrip {
+        RenderedStrip {
+            width: self.pixmap.width(),
+            height: self.pixmap.height(),
+            rgba: self.pixmap.take_demultiplied(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -119,7 +173,7 @@ fn column_spacing(previous_provider: Option<&str>, provider_id: &str) -> (f32, f
     }
 }
 
-fn render_text_strip(groups: &[TextGroup]) -> Option<RenderedStrip> {
+fn render_text_strip(groups: &[TextGroup], pixels_per_point: f64) -> Option<RenderedStrip> {
     let mut previous_provider = None;
     let groups = groups
         .iter()
@@ -175,14 +229,14 @@ fn render_text_strip(groups: &[TextGroup]) -> Option<RenderedStrip> {
         .iter()
         .map(|group| group.width + group.gap_before)
         .sum::<f32>();
-    let width = (content_width + OUTER_PADDING * 2.0).ceil().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(width, TEXT_HEIGHT).expect("menu bar strip dimensions are valid");
+    let width = (content_width + OUTER_PADDING * 2.0).ceil();
+    let mut canvas = Canvas::new(width, pixels_per_point);
     let mut x = OUTER_PADDING;
 
     for layout in groups {
         if layout.separator_width > 0.0 {
             draw_text(
-                &mut pixmap,
+                &mut canvas,
                 "+",
                 STACKED_VALUE_SIZE,
                 x + ICON_TEXT_GAP,
@@ -192,7 +246,7 @@ fn render_text_strip(groups: &[TextGroup]) -> Option<RenderedStrip> {
         x += layout.gap_before;
         if layout.icon_width > 0.0 {
             draw_provider_icon(
-                &mut pixmap,
+                &mut canvas,
                 &layout.group.provider_id,
                 layout.group.upstream_provider_id.as_deref(),
                 x,
@@ -202,12 +256,12 @@ fn render_text_strip(groups: &[TextGroup]) -> Option<RenderedStrip> {
         if layout.group.values.len() == 1 {
             let value = &layout.group.values[0];
             let baseline = centered_baseline(value, SINGLE_VALUE_SIZE, TEXT_HEIGHT as f32);
-            draw_text(&mut pixmap, value, SINGLE_VALUE_SIZE, text_x, baseline);
+            draw_text(&mut canvas, value, SINGLE_VALUE_SIZE, text_x, baseline);
         } else {
             for (value, baseline) in layout.group.values.iter().take(2).zip(STACKED_BASELINES) {
                 let value_width = measure_text(value, STACKED_VALUE_SIZE);
                 draw_text(
-                    &mut pixmap,
+                    &mut canvas,
                     value,
                     STACKED_VALUE_SIZE,
                     text_x + layout.text_width - value_width,
@@ -218,13 +272,10 @@ fn render_text_strip(groups: &[TextGroup]) -> Option<RenderedStrip> {
         x += layout.width;
     }
 
-    Some(RenderedStrip {
-        rgba: pixmap.take_demultiplied(),
-        width,
-    })
+    Some(canvas.into_strip())
 }
 
-fn render_bar_strip(groups: &[BarGroup]) -> Option<RenderedStrip> {
+fn render_bar_strip(groups: &[BarGroup], pixels_per_point: f64) -> Option<RenderedStrip> {
     const BAR_AREA_WIDTH: f32 = 36.0;
     let mut previous_provider = None;
 
@@ -250,35 +301,35 @@ fn render_bar_strip(groups: &[BarGroup]) -> Option<RenderedStrip> {
         .iter()
         .map(|group| group.width + group.gap_before)
         .sum::<f32>();
-    let width = (content_width + OUTER_PADDING * 2.0).ceil().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(width, TEXT_HEIGHT).expect("menu bar strip dimensions are valid");
+    let width = (content_width + OUTER_PADDING * 2.0).ceil();
+    let mut canvas = Canvas::new(width, pixels_per_point);
     let mut x = OUTER_PADDING;
 
     for layout in groups {
         x += layout.gap_before;
         if layout.icon_width > 0.0 {
             draw_provider_icon(
-                &mut pixmap,
+                &mut canvas,
                 &layout.group.provider_id,
                 layout.group.upstream_provider_id.as_deref(),
                 x,
             );
         }
+        // Bars snap to whole pixels, so they are laid out at the display's density.
+        let scale = canvas.scale;
+        let height = canvas.pixmap.height() as f32;
         draw_bar_rows(
-            &mut pixmap,
+            &mut canvas.pixmap,
             &layout.group.fractions,
-            x + layout.icon_width,
+            ((x + layout.icon_width) * scale).round(),
             0.0,
-            BAR_AREA_WIDTH,
-            TEXT_HEIGHT as f32,
+            (BAR_AREA_WIDTH * scale).round(),
+            height,
         );
         x += layout.width;
     }
 
-    Some(RenderedStrip {
-        rgba: pixmap.take_demultiplied(),
-        width,
-    })
+    Some(canvas.into_strip())
 }
 
 fn bundled_font() -> &'static Font {
@@ -320,9 +371,12 @@ fn measure_text(text: &str, size: f32) -> f32 {
     width.max(0.0)
 }
 
-fn draw_text(pixmap: &mut Pixmap, text: &str, size: f32, x: f32, baseline: f32) {
+fn draw_text(canvas: &mut Canvas, text: &str, size: f32, x: f32, baseline: f32) {
+    // Glyphs are rasterized at the display's size rather than resampled from another density.
     let font = bundled_font();
-    let mut pen_x = x;
+    let size = size * canvas.scale;
+    let baseline = baseline * canvas.scale;
+    let mut pen_x = x * canvas.scale;
     let mut previous = None;
     for character in text.chars() {
         if let Some(previous) = previous {
@@ -334,7 +388,7 @@ fn draw_text(pixmap: &mut Pixmap, text: &str, size: f32, x: f32, baseline: f32) 
         let glyph_x = (pen_x + metrics.xmin as f32).round() as i32;
         let glyph_y = (baseline - metrics.height as f32 - metrics.ymin as f32).round() as i32;
         blend_alpha_mask(
-            pixmap,
+            &mut canvas.pixmap,
             &bitmap,
             metrics.width,
             metrics.height,
@@ -375,7 +429,7 @@ fn blend_alpha_mask(
 }
 
 fn draw_provider_icon(
-    pixmap: &mut Pixmap,
+    canvas: &mut Canvas,
     provider_id: &str,
     upstream_provider_id: Option<&str>,
     x: f32,
@@ -393,7 +447,7 @@ fn draw_provider_icon(
             })
         {
             draw_composite_provider_icon(
-                pixmap,
+                canvas,
                 path,
                 style,
                 upstream_path,
@@ -403,7 +457,7 @@ fn draw_provider_icon(
                 &paint,
             );
         } else {
-            draw_standalone_provider_icon(pixmap, path, style, x, icon_top, &paint);
+            draw_standalone_provider_icon(canvas, path, style, x, icon_top, &paint);
         }
     } else {
         let mut fallback = PathBuilder::new();
@@ -413,13 +467,7 @@ fn draw_provider_icon(
             (PROVIDER_ICON_SIZE - 2.0) / 2.0,
         );
         if let Some(path) = fallback.finish() {
-            pixmap.fill_path(
-                &path,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
+            canvas.fill_path(&path, &paint, Transform::identity());
         }
     }
 }
@@ -518,18 +566,16 @@ fn provider_outline_stroke() -> Stroke {
 }
 
 fn draw_provider_mark(
-    pixmap: &mut Pixmap,
+    canvas: &mut Canvas,
     path: &Path,
     style: ProviderMarkStyle,
     paint: &Paint,
     transform: Transform,
 ) {
     match style {
-        ProviderMarkStyle::Fill => {
-            pixmap.fill_path(path, paint, FillRule::Winding, transform, None)
-        }
+        ProviderMarkStyle::Fill => canvas.fill_path(path, paint, transform),
         ProviderMarkStyle::Outline => {
-            pixmap.stroke_path(path, paint, &provider_outline_stroke(), transform, None)
+            canvas.stroke_path(path, paint, &provider_outline_stroke(), transform)
         }
     }
 }
@@ -551,7 +597,7 @@ fn centered_path_transform(
 }
 
 fn draw_standalone_provider_icon(
-    pixmap: &mut Pixmap,
+    canvas: &mut Canvas,
     path: &Path,
     style: ProviderMarkStyle,
     x: f32,
@@ -571,12 +617,12 @@ fn draw_standalone_provider_icon(
         x,
         icon_top,
     );
-    draw_provider_mark(pixmap, path, style, paint, transform);
+    draw_provider_mark(canvas, path, style, paint, transform);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_composite_provider_icon(
-    pixmap: &mut Pixmap,
+    canvas: &mut Canvas,
     base_path: &Path,
     base_style: ProviderMarkStyle,
     upstream_path: &Path,
@@ -597,7 +643,7 @@ fn draw_composite_provider_icon(
         x,
         icon_top,
     );
-    draw_provider_mark(pixmap, base_path, base_style, paint, base_transform);
+    draw_provider_mark(canvas, base_path, base_style, paint, base_transform);
 
     let mut moat = PathBuilder::new();
     moat.push_circle(
@@ -611,13 +657,7 @@ fn draw_composite_provider_icon(
             blend_mode: BlendMode::Clear,
             ..Paint::default()
         };
-        pixmap.fill_path(
-            &moat,
-            &clear,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        canvas.fill_path(&moat, &clear, Transform::identity());
     }
 
     let upstream_transform = centered_path_transform(
@@ -630,7 +670,7 @@ fn draw_composite_provider_icon(
         icon_top,
     );
     draw_provider_mark(
-        pixmap,
+        canvas,
         upstream_path,
         upstream_style,
         paint,
@@ -887,10 +927,13 @@ fn fill_rounded_bar(
 mod tests {
     use super::{
         bar_fill, bar_icon, bar_strip_icon, draw_provider_icon, parse_svg_path, provider_path,
-        render_bar_rgba, render_text_strip, text_icon, visual_bar_fraction, BarGroup, TextGroup,
-        COMPOSITE_UPSTREAM_CENTER, COMPOSITE_UPSTREAM_SIZE, ICON_SIZE, MAX_BARS,
+        render_bar_rgba, render_text_strip, text_icon, visual_bar_fraction, BarGroup, Canvas,
+        TextGroup, COMPOSITE_UPSTREAM_CENTER, COMPOSITE_UPSTREAM_SIZE, ICON_SIZE, MAX_BARS,
         PROVIDER_ICON_SIZE, TEXT_HEIGHT,
     };
+
+    /// A Retina display, the density the strips are laid out at.
+    const RETINA: f64 = 2.0;
 
     fn text_group(provider_id: &str, values: &[&str]) -> TextGroup {
         TextGroup {
@@ -909,17 +952,16 @@ mod tests {
     }
 
     fn provider_icon_rgba(provider_id: &str, upstream_provider_id: Option<&str>) -> Vec<u8> {
-        let mut pixmap = tiny_skia::Pixmap::new(PROVIDER_ICON_SIZE as u32, TEXT_HEIGHT)
-            .expect("provider icon dimensions should be valid");
+        let mut canvas = Canvas::new(PROVIDER_ICON_SIZE, RETINA);
         let mut group = text_group(provider_id, &["50%"]);
         group.upstream_provider_id = upstream_provider_id.map(str::to_owned);
         draw_provider_icon(
-            &mut pixmap,
+            &mut canvas,
             &group.provider_id,
             group.upstream_provider_id.as_deref(),
             0.0,
         );
-        pixmap.take_demultiplied()
+        canvas.into_strip().rgba
     }
 
     #[test]
@@ -945,11 +987,14 @@ mod tests {
             assert!(path.bounds().height() > 0.0);
         }
 
-        let strip = render_text_strip(&[
-            text_group("claude", &["100%", "36%"]),
-            text_group("codex", &["100%", "89%"]),
-            text_group("cursor", &["93%", "0%"]),
-        ])
+        let strip = render_text_strip(
+            &[
+                text_group("claude", &["100%", "36%"]),
+                text_group("codex", &["100%", "89%"]),
+                text_group("cursor", &["93%", "0%"]),
+            ],
+            RETINA,
+        )
         .expect("provider values should produce a strip");
         assert_eq!(strip.rgba.len(), (strip.width * TEXT_HEIGHT * 4) as usize);
         assert!(strip.width > TEXT_HEIGHT * 3);
@@ -959,7 +1004,7 @@ mod tests {
             .0
             .iter()
             .any(|pixel| pixel[3] == 255));
-        let icon = text_icon(&[text_group("codex", &["75%", "40%"])])
+        let icon = text_icon(&[text_group("codex", &["75%", "40%"])], RETINA)
             .expect("public text renderer should return an image");
         assert_eq!(icon.height(), TEXT_HEIGHT);
         assert!(icon.width() > TEXT_HEIGHT);
@@ -1032,16 +1077,52 @@ mod tests {
     }
 
     #[test]
-    fn text_strip_uses_natural_width_and_ignores_empty_groups() {
-        assert!(render_text_strip(&[]).is_none());
-        assert!(render_text_strip(&[text_group("codex", &[])]).is_none());
+    fn strips_are_drawn_at_the_display_density_and_stay_18pt_tall() {
+        let text = [text_group("codex", &["75%", "40%"])];
+        let bars = [bar_group("codex", &[0.75, 0.4])];
+        let retina_text = text_icon(&text, RETINA).unwrap();
+        let retina_bars = bar_strip_icon(&bars, RETINA).unwrap();
+        for pixels_per_point in [1.0, 2.0, 3.0] {
+            for (icon, retina) in [
+                (text_icon(&text, pixels_per_point).unwrap(), &retina_text),
+                (
+                    bar_strip_icon(&bars, pixels_per_point).unwrap(),
+                    &retina_bars,
+                ),
+            ] {
+                assert_eq!(f64::from(icon.height()) / pixels_per_point, 18.0);
+                let points = f64::from(icon.width()) / pixels_per_point;
+                let retina_points = f64::from(retina.width()) / RETINA;
+                assert!(
+                    (points - retina_points).abs() <= 1.0,
+                    "{points} vs {retina_points}"
+                );
+                assert!(
+                    icon.rgba()
+                        .iter()
+                        .skip(3)
+                        .step_by(4)
+                        .any(|alpha| *alpha > 200),
+                    "the strip must keep solid ink at {pixels_per_point}x"
+                );
+            }
+        }
+    }
 
-        let one =
-            render_text_strip(&[text_group("codex", &["75%"])]).expect("one group should render");
-        let two = render_text_strip(&[
-            text_group("codex", &["75%"]),
-            text_group("claude", &["80%", "40%"]),
-        ])
+    #[test]
+    fn text_strip_uses_natural_width_and_ignores_empty_groups() {
+        assert!(render_text_strip(&[], RETINA).is_none());
+        assert!(render_text_strip(&[text_group("codex", &[])], RETINA).is_none());
+
+        let one = render_text_strip(&[text_group("codex", &["75%"])], RETINA)
+            .expect("one group should render");
+        let two = render_text_strip(
+            &[
+                text_group("codex", &["75%"]),
+                text_group("claude", &["80%", "40%"]),
+            ],
+            RETINA,
+        )
         .expect("two groups should render");
         assert_eq!(one.rgba.len(), (one.width * TEXT_HEIGHT * 4) as usize);
         assert!(two.width > one.width);
@@ -1049,12 +1130,15 @@ mod tests {
 
     #[test]
     fn bar_strip_uses_provider_groups_and_renders_each_pinned_quota() {
-        let one = bar_strip_icon(&[bar_group("codex", &[0.75, 0.4])])
+        let one = bar_strip_icon(&[bar_group("codex", &[0.75, 0.4])], RETINA)
             .expect("one provider should render");
-        let two = bar_strip_icon(&[
-            bar_group("codex", &[0.75, 0.4]),
-            bar_group("claude", &[0.8]),
-        ])
+        let two = bar_strip_icon(
+            &[
+                bar_group("codex", &[0.75, 0.4]),
+                bar_group("claude", &[0.8]),
+            ],
+            RETINA,
+        )
         .expect("multiple providers should render");
 
         assert_eq!(one.height(), TEXT_HEIGHT);
@@ -1065,34 +1149,46 @@ mod tests {
             .0
             .iter()
             .any(|pixel| pixel[3] == 255));
-        assert!(bar_strip_icon(&[bar_group("codex", &[])]).is_none());
+        assert!(bar_strip_icon(&[bar_group("codex", &[])], RETINA).is_none());
     }
 
     #[test]
     fn upstream_columns_share_one_connection_mark_in_both_styles() {
-        let single_text = text_icon(&[text_group("sub2api", &["75%", "40%"])]).unwrap();
-        let grouped_text = text_icon(&[
-            text_group("sub2api", &["75%", "40%"]),
-            text_group("sub2api", &["75%", "40%"]),
-        ])
+        let single_text = text_icon(&[text_group("sub2api", &["75%", "40%"])], RETINA).unwrap();
+        let grouped_text = text_icon(
+            &[
+                text_group("sub2api", &["75%", "40%"]),
+                text_group("sub2api", &["75%", "40%"]),
+            ],
+            RETINA,
+        )
         .unwrap();
-        let separate_text = text_icon(&[
-            text_group("sub2api", &["75%", "40%"]),
-            text_group("sub2api@2", &["75%", "40%"]),
-        ])
+        let separate_text = text_icon(
+            &[
+                text_group("sub2api", &["75%", "40%"]),
+                text_group("sub2api@2", &["75%", "40%"]),
+            ],
+            RETINA,
+        )
         .unwrap();
         assert!(grouped_text.width() > single_text.width());
         assert!(grouped_text.width() < separate_text.width());
-        let single_bar = bar_strip_icon(&[bar_group("sub2api", &[0.75, 0.4])]).unwrap();
-        let grouped_bar = bar_strip_icon(&[
-            bar_group("sub2api", &[0.75, 0.4]),
-            bar_group("sub2api", &[0.75, 0.4]),
-        ])
+        let single_bar = bar_strip_icon(&[bar_group("sub2api", &[0.75, 0.4])], RETINA).unwrap();
+        let grouped_bar = bar_strip_icon(
+            &[
+                bar_group("sub2api", &[0.75, 0.4]),
+                bar_group("sub2api", &[0.75, 0.4]),
+            ],
+            RETINA,
+        )
         .unwrap();
-        let separate_bar = bar_strip_icon(&[
-            bar_group("sub2api", &[0.75, 0.4]),
-            bar_group("sub2api@2", &[0.75, 0.4]),
-        ])
+        let separate_bar = bar_strip_icon(
+            &[
+                bar_group("sub2api", &[0.75, 0.4]),
+                bar_group("sub2api@2", &[0.75, 0.4]),
+            ],
+            RETINA,
+        )
         .unwrap();
         assert!(grouped_bar.width() > single_bar.width());
         assert!(grouped_bar.width() < separate_bar.width());
@@ -1101,7 +1197,7 @@ mod tests {
     #[test]
     fn unknown_providers_receive_a_visible_neutral_fallback_mark() {
         assert!(provider_path("future-provider").is_none());
-        let strip = render_text_strip(&[text_group("future-provider", &["42%"])])
+        let strip = render_text_strip(&[text_group("future-provider", &["42%"])], RETINA)
             .expect("unknown provider should still render");
         assert!(strip
             .rgba
