@@ -329,6 +329,17 @@ fn apply_renewal(
     }
 }
 
+thread_local! {
+    /// Set for the thread that just loaded candidates when a macOS password read failed. A missing
+    /// item is not a failure. The next load clears it.
+    static KEYCHAIN_UNREADABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The last [`load_candidates`] on this thread failed to read a keychain item that may exist.
+pub(super) fn keychain_unreadable() -> bool {
+    KEYCHAIN_UNREADABLE.with(std::cell::Cell::get)
+}
+
 /// Claude Code writes this item with `/usr/bin/security`, partition `apple-tool:`. An in-process
 /// read runs as OpenQuota and does not match that partition.
 fn read_keychain_password(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
@@ -559,6 +570,7 @@ fn load_candidates_with_environment(
     scope: &ClaudeCredentialScope,
     environment_token: Option<String>,
 ) -> Vec<ClaudeCredential> {
+    KEYCHAIN_UNREADABLE.with(|cell| cell.set(false));
     let file = {
         let path = credential_path(scope);
         fs::read(&path)
@@ -568,8 +580,13 @@ fn load_candidates_with_environment(
     let load_keychain = || {
         let mut candidate = None;
         for (service, account) in keychain_candidates(scope) {
-            let Ok(Some(bytes)) = read_keychain_password(&service, &account) else {
-                continue;
+            let bytes = match read_keychain_password(&service, &account) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(error) => {
+                    note_keychain_error(&error);
+                    continue;
+                }
             };
             if let Some(credential) = parse_candidate(
                 &bytes,
@@ -909,6 +926,18 @@ fn passwd_username() -> Option<String> {
 #[cfg(not(unix))]
 fn passwd_username() -> Option<String> {
     None
+}
+
+fn note_keychain_error(error: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        KEYCHAIN_UNREADABLE.with(|cell| cell.set(true));
+        crate::app_info!("auth:claude", "keychain credential unreadable: {error}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = error;
+    }
 }
 
 fn env_text(name: &str) -> Option<String> {

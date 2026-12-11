@@ -144,6 +144,10 @@ pub enum ClaudeError {
         "Claude Desktop login found, but its macOS-only encrypted session cannot be reused safely. Run `claude` in a terminal and sign in once."
     )]
     DesktopAppOnly,
+    #[error(
+        "Claude Code's Keychain login could not be read. Allow the prompt, or unlock the login keychain, then retry."
+    )]
+    KeychainUnreadable,
     #[error("Your Claude session expired. Run `claude` to sign in again.")]
     SessionExpired,
     #[error("Your Claude token expired. Run `claude` to sign in again.")]
@@ -293,6 +297,10 @@ impl ClaudeProvider {
     ) -> Result<ProviderSnapshot, ClaudeError> {
         let candidates = load_candidates(&self.credential_scope);
         if candidates.is_empty() {
+            if auth::keychain_unreadable() {
+                crate::app_info!("auth:claude", "keychain login could not be read");
+                return Err(ClaudeError::KeychainUnreadable);
+            }
             crate::app_info!("auth:claude", "no reusable CLI credentials found");
             return Err(
                 if matches!(self.credential_scope, ClaudeCredentialScope::Standard)
@@ -795,6 +803,7 @@ fn provider_error(error: ClaudeError) -> crate::providers::ProviderError {
     let kind = match error {
         ClaudeError::NotLoggedIn
         | ClaudeError::DesktopAppOnly
+        | ClaudeError::KeychainUnreadable
         | ClaudeError::SessionExpired
         | ClaudeError::TokenExpired
         | ClaudeError::CredentialsChanged
