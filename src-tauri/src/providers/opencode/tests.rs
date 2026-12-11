@@ -1354,3 +1354,66 @@ fn database_override_replaces_the_data_directory_scan() {
         .unwrap()
         .is_empty());
 }
+
+fn v2_database_with_message(provider: &str) -> tempfile::TempDir {
+    let dir = tempdir().unwrap();
+    let db = Connection::open(dir.path().join("opencode.db")).unwrap();
+    db.execute_batch("CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)").unwrap();
+    let model = if provider == "anthropic" {
+        "claude-sonnet-4-6"
+    } else {
+        "priced-model"
+    };
+    let data = serde_json::json!({"model":{"id":model,"providerID":provider},
+        "tokens":{"input":80,"output":20,"cache":{"read":0,"write":0}},"cost":1});
+    db.execute(
+        "INSERT INTO session_message VALUES ('m','s','assistant',?1,?2)",
+        params![now().timestamp_millis(), data.to_string()],
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn hosted_usage_stays_on_opencode() {
+    let dir = v2_database_with_message("opencode-go");
+    let scanner =
+        OpenCodeUsageScanner::new(OpenCodePaths::for_data_directory(dir.path().to_owned()));
+    let results: Vec<_> = ["opencode", "claude", "codex"]
+        .into_iter()
+        .map(|card| {
+            let mut accu = DailyUsageAccumulator::default();
+            scanner
+                .scan_into(now(), &pricing(), card, &mut accu)
+                .unwrap();
+            accu.build(now(), "test")
+                .today
+                .map(|period| (period.tokens, period.estimated_cost_usd))
+        })
+        .collect();
+    assert_eq!(results, [Some((100, Some(1.0))), None, None]);
+}
+
+#[test]
+fn direct_anthropic_usage_reaches_claude() {
+    let dir = v2_database_with_message("anthropic");
+    let scanner =
+        OpenCodeUsageScanner::new(OpenCodePaths::for_data_directory(dir.path().to_owned()));
+    let mut accu = DailyUsageAccumulator::default();
+    scanner
+        .scan_into(now(), &pricing(), "claude", &mut accu)
+        .unwrap();
+    assert_eq!(accu.build(now(), "test").today.map(|p| p.tokens), Some(100));
+}
+
+#[test]
+fn preserve_v2_model() {
+    let dir = v2_database_with_message("opencode-go");
+    let super::database::DatabaseRead::Usable(data) =
+        super::database::read_database(&dir.path().join("opencode.db"), 0, &pricing(), "opencode")
+            .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(data.records[0].model, "priced-model");
+}

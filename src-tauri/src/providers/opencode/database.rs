@@ -49,7 +49,7 @@ pub(crate) fn read_database(
     let mut records = Vec::new();
     let has_v2 = table_exists(&connection, "session_message")?;
     if has_v2 {
-        records.extend(load_v2_records(&connection, cutoff_ms, pricing)?);
+        records.extend(load_v2_records(&connection, cutoff_ms, pricing, card_id)?);
     }
     if has_v2 && !table_exists(&connection, "message")? {
         return Ok(DatabaseRead::Usable(DatabaseUsage { records }));
@@ -104,30 +104,24 @@ fn load_v2_records(
     connection: &Connection,
     cutoff_ms: i64,
     pricing: &ModelPricing,
+    card_id: &str,
 ) -> Result<Vec<UsageRecord>, ()> {
-    // v2 stores totals on the assistant message. Project only the metering fields.
-    let sql = format!(
-        "SELECT m.id, m.session_id, m.time_created,
+    // Detection asks only about hosted traffic. Routing needs all providers, including
+    // subscriptions whose messages belong on another card. Project only metering fields.
+    let mut statement = connection
+        .prepare(
+            "SELECT m.id, m.session_id, m.time_created,
         json_patch(json_object('role', 'assistant', 'model', m.data -> '$.model',
                     'tokens', m.data -> '$.tokens'), json_object('cost', m.data -> '$.cost'))
-        FROM session_message m WHERE m.time_created >= ?1 AND {V2_HOSTED}"
-    );
-    let mut statement = connection.prepare(&sql).map_err(|_| ())?;
-    let mut rows = statement.query([cutoff_ms]).map_err(|_| ())?;
-    let mut records = Vec::new();
-    while let Some(row) = rows.next().map_err(|_| ())? {
-        let data: String = row.get(3).map_err(|_| ())?;
-        let value = serde_json::from_str(&data).map_err(|_| ())?;
-        if let Some(message) = parse_message(
-            row.get(1).map_err(|_| ())?,
-            row.get(0).map_err(|_| ())?,
-            row_i64(row, 2),
-            &value,
-        ) {
-            records.push(message.into_usage(&[], pricing));
-        }
-    }
-    Ok(records)
+        FROM session_message m WHERE m.time_created >= ?1
+          AND m.type = 'assistant' AND json_valid(m.data)",
+        )
+        .map_err(|_| ())?;
+    let rows = statement.query([cutoff_ms]).map_err(|_| ())?;
+    Ok(messages_for_card(rows, cutoff_ms, card_id)?
+        .into_iter()
+        .map(|message| message.into_usage(&[], pricing))
+        .collect())
 }
 
 fn numeric_cost_sql(alias: &str) -> String {
@@ -256,7 +250,7 @@ fn load_messages(
     };
     let sql = format!("SELECT m.id, m.session_id, {time}, m.data FROM message m{join}{filter}");
     let mut statement = connection.prepare(&sql).map_err(|_| ())?;
-    let mut rows = if schema.message_time_created {
+    let rows = if schema.message_time_created {
         statement
             .query(rusqlite::params![
                 cutoff_ms,
@@ -267,6 +261,14 @@ fn load_messages(
     } else {
         statement.query([]).map_err(|_| ())?
     };
+    messages_for_card(rows, cutoff_ms, card_id)
+}
+
+fn messages_for_card(
+    mut rows: rusqlite::Rows<'_>,
+    cutoff_ms: i64,
+    card_id: &str,
+) -> Result<Vec<ParsedMessage>, ()> {
     let mut messages = Vec::new();
     while let Some(row) = rows.next().map_err(|_| ())? {
         let Some(message_id) = row_text(row, 0).and_then(non_empty) else {
