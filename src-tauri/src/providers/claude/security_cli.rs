@@ -5,8 +5,12 @@
 //! The read is refused, and a write would replace the partition list with OpenQuota's, after which
 //! Claude Code would have to be authorized again. Going through the same tool keeps `apple-tool:`
 //! for both. The tool cannot be told to fail rather than prompt, so every invocation has a deadline.
+//! `security -i` also has a fixed line buffer, so an update that would not fit is refused before
+//! the tool is started.
 
 use std::{io, time::Duration};
+
+use zeroize::Zeroizing;
 
 /// How long one `security` invocation may wait, typically on a Keychain prompt.
 const SECURITY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -15,6 +19,8 @@ const ITEM_NOT_FOUND_EXIT: i32 = 44;
 /// Low 8 bits of errSecInteractionNotAllowed (-25308). The tool exits with this when a locked
 /// login keychain, or an item that still needs Allow, cannot present its dialog.
 const INTERACTION_NOT_ALLOWED_EXIT: i32 = 36;
+/// `security -i` reads one command per line into a buffer of this size.
+const INTERACTIVE_LINE_LIMIT: usize = 4096;
 
 pub struct CommandOutput {
     /// The exit status; `None` once the tool was ended by a signal.
@@ -103,6 +109,30 @@ fn read_in(
     }
 }
 
+/// Replaces the generic password for `service` and `account` with `value`, then rereads it.
+/// `security -i` does not document whether a failed command changes its exit status.
+pub fn write(
+    runner: &dyn SecurityRunner,
+    service: &str,
+    account: &str,
+    value: &[u8],
+) -> Result<(), String> {
+    let command = add_command(service, account, value)?;
+    let output = runner
+        .run(&["-i"], Some(command.as_bytes()), SECURITY_TIMEOUT)
+        .map_err(|_| "The macOS Keychain could not be updated in time.".to_owned())?;
+    if output.status == Some(INTERACTION_NOT_ALLOWED_EXIT) {
+        return Err(interaction_not_allowed());
+    }
+    if output.status != Some(0) {
+        return Err("The macOS Keychain could not be updated.".into());
+    }
+    match read(runner, service, account)? {
+        Some(saved) if saved == value => Ok(()),
+        _ => Err("The macOS Keychain item was not updated.".into()),
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn read_item(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
     let found = read(&SystemSecurity, service, account);
@@ -124,8 +154,41 @@ fn login_keychain_path() -> Option<String> {
     path.is_file().then(|| path.to_string_lossy().into_owned())
 }
 
+#[cfg(target_os = "macos")]
+pub fn write_item(service: &str, account: &str, value: &[u8]) -> Result<(), String> {
+    write(&SystemSecurity, service, account, value)
+}
+
 fn interaction_not_allowed() -> String {
     "The macOS Keychain could not be used because user interaction is not allowed.".to_owned()
+}
+
+/// The interactive command saving `value`. The secret is hexadecimal on standard input, never on
+/// the command line. Service and account are quoted because Claude Code's service name contains
+/// spaces and `security -i` splits its line on whitespace.
+fn add_command(service: &str, account: &str, value: &[u8]) -> Result<Zeroizing<String>, String> {
+    let command = Zeroizing::new(format!(
+        "add-generic-password -U -s {} -a {} -X {}\n",
+        quote_arg(service),
+        quote_arg(account),
+        hex(value).as_str()
+    ));
+    if command.len() > INTERACTIVE_LINE_LIMIT {
+        return Err("The credential is too large for the macOS Keychain tool.".into());
+    }
+    Ok(command)
+}
+
+fn quote_arg(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    for character in value.chars() {
+        if character == '\\' || character == '"' {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// `security -w` prints a password followed by a newline, in hexadecimal when it holds a byte
@@ -142,6 +205,16 @@ fn password_from_output(mut stdout: Vec<u8>) -> Vec<u8> {
     }
 }
 
+fn hex(bytes: &[u8]) -> Zeroizing<String> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+    for &byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    text
+}
+
 fn unhex(text: &[u8]) -> Option<Vec<u8>> {
     if text.is_empty() || !text.len().is_multiple_of(2) {
         return None;
@@ -155,7 +228,9 @@ fn unhex(text: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use std::{io, sync::Mutex, time::Duration};
 
-    use super::{read, CommandOutput, SecurityRunner, SECURITY_TIMEOUT};
+    use super::{
+        read, unhex, write, CommandOutput, SecurityRunner, INTERACTIVE_LINE_LIMIT, SECURITY_TIMEOUT,
+    };
 
     /// One invocation: its arguments, its standard input and its deadline.
     type Call = (Vec<String>, Option<String>, Duration);
@@ -170,6 +245,7 @@ mod tests {
         item: Mutex<Option<Vec<u8>>>,
         calls: Mutex<Vec<Call>>,
         timed_out: bool,
+        ignore_writes: bool,
         status: Option<i32>,
     }
 
@@ -210,7 +286,18 @@ mod tests {
                     stdout: Vec::new(),
                 });
             }
-            let item = self.item.lock().unwrap();
+            let mut item = self.item.lock().unwrap();
+            if args == ["-i"] {
+                let command = input.unwrap();
+                let value = stored_bytes(&self.service, &self.account, &command);
+                if !self.ignore_writes {
+                    *item = Some(value);
+                }
+                return Ok(CommandOutput {
+                    status: Some(0),
+                    stdout: Vec::new(),
+                });
+            }
             assert_eq!(
                 args,
                 [
@@ -245,6 +332,50 @@ mod tests {
                 },
             })
         }
+    }
+
+    fn stored_bytes(service: &str, account: &str, command: &str) -> Vec<u8> {
+        let args = unquote_command(command);
+        assert_eq!(
+            &args[..args.len() - 1],
+            [
+                "add-generic-password".to_owned(),
+                "-U".to_owned(),
+                "-s".to_owned(),
+                service.to_owned(),
+                "-a".to_owned(),
+                account.to_owned(),
+                "-X".to_owned(),
+            ]
+        );
+        let encoded = args.last().unwrap();
+        assert!(encoded.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        unhex(encoded.as_bytes()).unwrap()
+    }
+
+    fn unquote_command(command: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        let mut current = String::new();
+        let mut characters = command.trim_end_matches('\n').chars().peekable();
+        let mut quoted = false;
+        while let Some(character) = characters.next() {
+            match character {
+                '\\' if quoted => {
+                    current.push(characters.next().unwrap());
+                }
+                '"' => quoted = !quoted,
+                ' ' | '\t' if !quoted => {
+                    if !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(character),
+            }
+        }
+        if !current.is_empty() {
+            args.push(current);
+        }
+        args
     }
 
     fn read_call(service: &str, account: &str) -> Vec<String> {
@@ -321,5 +452,65 @@ mod tests {
         };
         let error = read(&no_dialog, "Claude Code-credentials", "yatm").unwrap_err();
         assert!(error.contains("user interaction is not allowed"));
+    }
+
+    #[test]
+    fn writes_send_the_secret_only_on_stdin_and_reread_the_item() {
+        let security = FakeSecurity::holding("Claude Code-credentials", "yatm", b"old");
+        let value = br#"{"claudeAiOauth":{"accessToken":"new","refreshToken":"it's \"quoted\""}}"#;
+        write(&security, "Claude Code-credentials", "yatm", value).unwrap();
+
+        let calls = security.calls();
+        assert_eq!(calls[0].0, vec!["-i".to_owned()]);
+        assert_eq!(calls[0].2, SECURITY_TIMEOUT);
+        assert!(calls
+            .iter()
+            .flat_map(|(args, _, _)| args)
+            .all(|arg| { !arg.contains("new") && !arg.contains("quoted") }));
+        let input = calls[0].1.as_deref().unwrap();
+        assert!(input
+            .starts_with("add-generic-password -U -s \"Claude Code-credentials\" -a \"yatm\" -X "));
+        assert_eq!(calls[1].0, read_call("Claude Code-credentials", "yatm"));
+        assert_eq!(
+            read(&security, "Claude Code-credentials", "yatm")
+                .unwrap()
+                .as_deref(),
+            Some(value.as_slice())
+        );
+    }
+
+    #[test]
+    fn quotes_in_the_account_are_escaped_for_the_interactive_parser() {
+        let security = FakeSecurity::holding("Claude Code-credentials", "ya\"tm", b"old");
+        write(&security, "Claude Code-credentials", "ya\"tm", b"{\"a\":1}").unwrap();
+        let calls = security.calls();
+        let input = calls[0].1.as_deref().unwrap();
+        assert!(input.contains("-a \"ya\\\"tm\" -X "));
+    }
+
+    #[test]
+    fn an_update_that_exceeds_the_interactive_line_is_refused_before_the_tool_runs() {
+        let security = FakeSecurity::holding("Claude Code-credentials", "yatm", b"old");
+        let value = vec![b'a'; INTERACTIVE_LINE_LIMIT];
+        assert!(write(&security, "Claude Code-credentials", "yatm", &value).is_err());
+        assert!(security.calls().is_empty());
+        assert_eq!(
+            read(&security, "Claude Code-credentials", "yatm")
+                .unwrap()
+                .as_deref(),
+            Some(b"old".as_slice())
+        );
+    }
+
+    #[test]
+    fn a_write_the_tool_accepts_without_storing_is_an_error() {
+        let security = FakeSecurity {
+            service: "Claude Code-credentials".into(),
+            account: "yatm".into(),
+            item: Mutex::new(Some(b"old".to_vec())),
+            ignore_writes: true,
+            ..FakeSecurity::default()
+        };
+        assert!(write(&security, "Claude Code-credentials", "yatm", b"new").is_err());
     }
 }

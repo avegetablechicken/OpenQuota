@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use crate::{hashing::sha256_hex, providers::credential_store::write_generic_password};
+use crate::hashing::sha256_hex;
 
 use serde_json::Value;
 
@@ -263,7 +263,7 @@ impl ClaudeCredential {
                     write_private_file_atomic(&path, &bytes)
                 }
                 CredentialSource::Keychain { service, account } => {
-                    write_generic_password(service, account, &bytes)
+                    write_keychain_password(service, account, &bytes)
                         .map_err(|_| ClaudeError::AuthWrite)
                 }
                 CredentialSource::Environment => Ok(()),
@@ -339,6 +339,19 @@ fn read_keychain_password(service: &str, account: &str) -> Result<Option<Vec<u8>
     #[cfg(not(target_os = "macos"))]
     {
         crate::providers::credential_store::read_generic_password(service, account)
+    }
+}
+
+/// A framework write would replace the item's partition list with OpenQuota's and lock Claude
+/// Code out until the item was authorized again.
+fn write_keychain_password(service: &str, account: &str, value: &[u8]) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        super::security_cli::write_item(service, account, value)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::providers::credential_store::write_generic_password(service, account, value)
     }
 }
 
