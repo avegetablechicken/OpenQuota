@@ -124,7 +124,8 @@ pub struct AgyLogin {
 }
 
 /// Where a login was read from.
-enum Source {
+#[derive(Clone, Copy)]
+pub enum Source {
     Item,
     File,
 }
@@ -176,6 +177,12 @@ impl AgyLogin {
             .recv_timeout(self.item_limit)
             .unwrap_or_else(|_| Err("The system keyring did not answer in time.".into()))
     }
+}
+
+impl SharedLogin for AgyLogin {
+    fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.read_with_source()?.map(|(bytes, _)| bytes))
+    }
 
     fn read_with_source(&self) -> Result<Option<(Vec<u8>, Source)>, String> {
         let with = |source| move |bytes| (bytes, source);
@@ -193,20 +200,21 @@ impl AgyLogin {
             _ => item.map(|raw| raw.map(with(Source::Item))),
         }
     }
-}
 
-impl SharedLogin for AgyLogin {
-    fn read(&self) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.read_with_source()?.map(|(bytes, _)| bytes))
-    }
-
-    /// Writes where the login is read from: the item, or the file as `agy` keeps it.
-    fn write(&self, value: &[u8]) -> Result<(), String> {
-        match self.read_with_source()? {
-            Some((_, Source::Item)) => self.item.write(value),
-            Some((_, Source::File)) => write_private(&self.token_file(), value)
+    // Never fall back to another store during a renewal. Also leave a newer
+    // login alone if the original store changed since validation.
+    fn write(&self, source: Source, original: &[u8], value: &[u8]) -> Result<(), String> {
+        let current = match source {
+            Source::Item => self.read_item()?,
+            Source::File => self.read_file()?,
+        };
+        if current.as_deref() != Some(original) {
+            return Err("The Antigravity CLI login changed during renewal.".into());
+        }
+        match source {
+            Source::Item => self.item.write(source, original, value),
+            Source::File => write_private(&self.token_file(), value)
                 .map_err(|_| "The Antigravity CLI login file could not be updated.".into()),
-            None => Err("The Antigravity CLI login no longer exists.".into()),
         }
     }
 }
@@ -407,7 +415,7 @@ mod tests {
             Ok(self.value.lock().unwrap().clone())
         }
 
-        fn write(&self, value: &[u8]) -> Result<(), String> {
+        fn write(&self, _: Source, _: &[u8], value: &[u8]) -> Result<(), String> {
             *self.value.lock().unwrap() = Some(value.to_vec());
             Ok(())
         }
@@ -445,10 +453,14 @@ mod tests {
 
         // A renewal goes back where the login was read from.
         let shared = agy(&item, home.path(), Fake::default());
-        shared.write(&login("renewed-file")).unwrap();
+        shared
+            .write(Source::File, &login("in-file"), &login("renewed-file"))
+            .unwrap();
         assert_eq!(fs::read(&file).unwrap(), login("renewed-file"));
         *item.value.lock().unwrap() = Some(login("in-item"));
-        shared.write(&login("renewed-item")).unwrap();
+        shared
+            .write(Source::Item, &login("in-item"), &login("renewed-item"))
+            .unwrap();
         assert_eq!(
             item.value.lock().unwrap().clone(),
             Some(login("renewed-item"))
@@ -484,11 +496,15 @@ mod tests {
             .insert("SSH_CONNECTION", "10.0.0.2 5000 10.0.0.1 22");
         let shared = agy(&item, home.path(), env);
         assert_eq!(shared.read(), Ok(None));
-        assert!(shared.write(&login("renewed")).is_err());
+        assert!(shared
+            .write(Source::File, &login("in-file"), &login("renewed"))
+            .is_err());
 
         fs::write(&file, login("in-file")).unwrap();
         assert_eq!(shared.read(), Ok(Some(login("in-file"))));
-        shared.write(&login("renewed")).unwrap();
+        shared
+            .write(Source::File, &login("in-file"), &login("renewed"))
+            .unwrap();
         assert_eq!(fs::read(&file).unwrap(), login("renewed"));
         #[cfg(unix)]
         {
@@ -500,5 +516,56 @@ mod tests {
         }
         assert_eq!(*item.reads.lock().unwrap(), 0);
         assert_eq!(item.value.lock().unwrap().clone(), Some(login("in-item")));
+    }
+
+    #[test]
+    fn renewal_leaves_a_replaced_file_and_a_recovered_keyring_alone() {
+        let home = tempdir().unwrap();
+        let file = home.path().join(TOKEN_FILE);
+        fs::write(&file, login("old")).unwrap();
+        let item = Arc::new(Item::default());
+        let shared = agy(&item, home.path(), Fake::default());
+        let (original, source) = shared.read_with_source().unwrap().unwrap();
+        *item.value.lock().unwrap() = Some(login("other"));
+        fs::write(&file, login("newer")).unwrap();
+        assert!(shared.write(source, &original, &login("renewed")).is_err());
+        assert_eq!(fs::read(&file).unwrap(), login("newer"));
+        assert_eq!(*item.value.lock().unwrap(), Some(login("other")));
+    }
+
+    #[test]
+    fn renewal_must_not_switch_stores() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        #[derive(Default)]
+        struct Flaky {
+            seen: AtomicBool,
+        }
+        impl SharedLogin for Flaky {
+            fn read(&self) -> Result<Option<Vec<u8>>, String> {
+                if !self.seen.swap(true, Ordering::Relaxed) {
+                    Ok(Some(login("from-item")))
+                } else {
+                    Err("unavailable".into())
+                }
+            }
+            fn write(&self, _: Source, _: &[u8], _: &[u8]) -> Result<(), String> {
+                Err("unavailable".into())
+            }
+        }
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(TOKEN_FILE);
+        let before = br#"{"token":{"access_token":"other","refresh_token":"other-refresh"}}"#;
+        fs::write(&path, before).unwrap();
+        let shared = AgyLogin::new(
+            Arc::new(Flaky::default()),
+            dir.path().to_owned(),
+            Box::new(Fake::default()),
+            Duration::from_secs(1),
+        );
+        super::super::auth::write_back_renewal(&shared, "r", "renewed", 3600.0, chrono::Utc::now());
+        assert!(
+            fs::read(path).unwrap() == before,
+            "renewal of the item overwrote a different file login"
+        );
     }
 }

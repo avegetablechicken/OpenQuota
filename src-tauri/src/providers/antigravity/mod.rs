@@ -798,7 +798,12 @@ mod tests {
             })
         }
 
-        fn write(&self, value: &[u8]) -> Result<(), String> {
+        fn write(
+            &self,
+            _: super::agy_storage::Source,
+            _: &[u8],
+            value: &[u8],
+        ) -> Result<(), String> {
             if self.fail_writes {
                 return Err("The credential store could not be updated.".into());
             }

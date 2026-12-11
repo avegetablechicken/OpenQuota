@@ -15,7 +15,7 @@ use crate::providers::credential_store::decode_go_keyring_value;
 #[cfg(not(target_os = "macos"))]
 use crate::providers::credential_store::{read_generic_password, write_generic_password};
 
-use super::AntigravityError;
+use super::{agy_storage::Source, AntigravityError};
 
 const ACCESS_TOKEN_CACHE_VERSION: u8 = 1;
 const ACCESS_TOKEN_CACHE_LIMIT: u64 = 64 * 1024;
@@ -141,7 +141,11 @@ impl AccessTokenCache {
 /// The login Antigravity and `agy` share; tests substitute an in-memory one.
 pub trait SharedLogin: Send + Sync {
     fn read(&self) -> Result<Option<Vec<u8>>, String>;
-    fn write(&self, value: &[u8]) -> Result<(), String>;
+    fn read_with_source(&self) -> Result<Option<(Vec<u8>, Source)>, String> {
+        self.read()
+            .map(|raw| raw.map(|bytes| (bytes, Source::Item)))
+    }
+    fn write(&self, source: Source, original: &[u8], value: &[u8]) -> Result<(), String>;
 }
 
 /// The generic password `gemini`/`antigravity` in the system credential store. On macOS it is
@@ -155,7 +159,7 @@ impl SharedLogin for SystemLogin {
         super::security_cli::read(&super::security_cli::SystemSecurity)
     }
 
-    fn write(&self, value: &[u8]) -> Result<(), String> {
+    fn write(&self, _: Source, _: &[u8], value: &[u8]) -> Result<(), String> {
         super::security_cli::write(&super::security_cli::SystemSecurity, value)
     }
 }
@@ -166,7 +170,7 @@ impl SharedLogin for SystemLogin {
         read_generic_password("gemini", "antigravity")
     }
 
-    fn write(&self, value: &[u8]) -> Result<(), String> {
+    fn write(&self, _: Source, _: &[u8], value: &[u8]) -> Result<(), String> {
         write_generic_password("gemini", "antigravity", value)
     }
 }
@@ -177,8 +181,14 @@ impl SharedLogin for SystemLogin {
         super::agy_storage::AgyLogin::system(std::sync::Arc::new(SecretServiceItem)).read()
     }
 
-    fn write(&self, value: &[u8]) -> Result<(), String> {
-        super::agy_storage::AgyLogin::system(std::sync::Arc::new(SecretServiceItem)).write(value)
+    fn read_with_source(&self) -> Result<Option<(Vec<u8>, Source)>, String> {
+        super::agy_storage::AgyLogin::system(std::sync::Arc::new(SecretServiceItem))
+            .read_with_source()
+    }
+
+    fn write(&self, source: Source, original: &[u8], value: &[u8]) -> Result<(), String> {
+        super::agy_storage::AgyLogin::system(std::sync::Arc::new(SecretServiceItem))
+            .write(source, original, value)
     }
 }
 
@@ -192,7 +202,7 @@ impl SharedLogin for SecretServiceItem {
         read_generic_password("gemini", "antigravity")
     }
 
-    fn write(&self, value: &[u8]) -> Result<(), String> {
+    fn write(&self, _: Source, _: &[u8], value: &[u8]) -> Result<(), String> {
         write_generic_password("gemini", "antigravity", value)
     }
 }
@@ -226,7 +236,7 @@ pub fn write_back_renewal(
     expires_in_seconds: f64,
     now: DateTime<Utc>,
 ) {
-    let raw = match login.read() {
+    let (raw, source) = match login.read_with_source() {
         Ok(Some(raw)) => raw,
         Ok(None) => return,
         Err(_) => {
@@ -252,7 +262,7 @@ pub fn write_back_renewal(
         );
         return;
     };
-    match login.write(&updated) {
+    match login.write(source, &raw, &updated) {
         Ok(()) => crate::app_info!(
             "auth:antigravity",
             "renewed token saved to the shared login"
