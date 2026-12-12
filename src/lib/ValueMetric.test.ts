@@ -313,6 +313,31 @@ describe('ValueMetric', () => {
     }
   });
 
+  it('distinguishes a zero Claude reset balance from unavailable data', async () => {
+    const props = {
+      label: 'Rate Limit Resets',
+      now: Date.parse('2026-12-13T00:00:00Z'),
+      timeFormat: 'twentyFourHour' as const,
+      providerId: 'claude',
+    };
+    const { rerender } = render(ValueMetric, { ...props, metric: null });
+    expect(screen.getByText('No data')).toBeInTheDocument();
+    await rerender({
+      ...props,
+      metric: {
+        id: 'claudeRateLimitResets',
+        label: props.label,
+        values: [{ number: 0, kind: 'count', label: 'available', estimated: false }],
+        expiriesAt: [],
+        resetCredits: [],
+      },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Rate Limit Resets: 0 available' }));
+    expect(screen.getByText('No rate limit resets available')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Use reset/ })).not.toBeInTheDocument();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
   it('shows Claude reset kinds, enforces redeemability, and invokes the Claude claim command', async () => {
     mocks.invoke.mockResolvedValue('success');
     render(ValueMetric, {

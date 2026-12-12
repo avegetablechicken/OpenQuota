@@ -1272,7 +1272,14 @@ mod tests {
 
     #[test]
     fn redeemed_reset_inventory_is_refetched_and_never_retained_on_fallback() {
-        for supplemental_status in [200, 429] {
+        for (supplemental_status, block) in [
+            (200, serde_json::json!({"eligible": true, "grants": []})),
+            (
+                200,
+                serde_json::json!({"eligible": false, "ineligible_reason": "no_grant", "grants": []}),
+            ),
+            (429, serde_json::Value::Null),
+        ] {
             let directory = tempdir().unwrap();
             let root = directory.path().join("claude");
             fs::create_dir_all(&root).unwrap();
@@ -1293,7 +1300,10 @@ mod tests {
             let provider = isolated_provider(directory.path(), &root);
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
-            let legacy = serde_json::json!({"five_hour": {"utilization": 12}});
+            let legacy = serde_json::json!({
+                "five_hour": {"utilization": 12},
+                "cedar_ember": {"eligible": false, "ineligible_reason": "surface", "grants": []}
+            });
             let server = thread::spawn(move || {
                 for (status, body, path) in [
                     (200, legacy.clone(), "/usage?cedar_ember=1"),
@@ -1317,9 +1327,7 @@ mod tests {
                     (200, legacy, "/usage?cedar_ember=1"),
                     (
                         supplemental_status,
-                        serde_json::json!({"cedar_ember": {
-                            "eligible": true, "grants": []
-                        }}),
+                        serde_json::json!({"cedar_ember": block}),
                         "/usage?cedar_ember=1",
                     ),
                 ] {
@@ -1595,10 +1603,14 @@ mod tests {
             .any(|warning| warning.contains("ownership")));
 
         let (revoked, _) = provider.refresh_inner_with_config(&config).unwrap();
-        assert!(revoked
+        let resets = revoked
             .value_metrics
             .iter()
-            .all(|metric| metric.id != "claudeRateLimitResets"));
+            .find(|metric| metric.id == "claudeRateLimitResets")
+            .unwrap();
+        assert_eq!(resets.values[0].number, 0.0);
+        assert!(resets.reset_credits.is_empty());
+        assert!(resets.expiries_at.is_empty());
 
         server.join().unwrap();
     }

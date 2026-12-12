@@ -221,10 +221,15 @@ pub(crate) fn classify_reset_kind(grant: &Value) -> ResetCreditKind {
 
 pub(crate) fn map_cedar_ember_resets(body: &Value, now: DateTime<Utc>) -> Option<ValueMetric> {
     let block = body.get("cedar_ember").filter(|value| value.is_object())?;
-    if block.get("eligible").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    let grants = block.get("grants").and_then(Value::as_array)?;
+    // Both surface and no_grant can have an empty list. Only an account-level
+    // answer confirms zero when the client is told it is ineligible.
+    let grants: &[Value] = match block.get("eligible")?.as_bool()? {
+        true => block.get("grants")?.as_array()?,
+        false => match block.get("ineligible_reason")?.as_str()?.trim() {
+            "no_grant" | "plan" | "account_ineligible" => &[],
+            _ => return None,
+        },
+    };
     let at_limit = block
         .get("at_limit")
         .and_then(Value::as_bool)
@@ -254,9 +259,7 @@ pub(crate) fn map_cedar_ember_resets(body: &Value, now: DateTime<Utc>) -> Option
         if ends_at.is_some_and(|end| end <= now) {
             continue;
         }
-        let Some(left) = bounded_reset_count(grant.get("resets_left"), total) else {
-            continue;
-        };
+        let left = bounded_reset_count(grant.get("resets_left"), total)?;
         if left == 0 {
             continue;
         }
@@ -742,19 +745,29 @@ mod tests {
     }
 
     #[test]
-    fn maps_empty_eligible_grants_as_zero_and_ineligible_as_absent() {
+    fn distinguishes_confirmed_empty_resets_from_client_restrictions() {
         let now = Utc.with_ymd_and_hms(2026, 11, 11, 0, 0, 0).unwrap();
-        let zero = map_usage_at(
-            StatusCode::OK,
-            &serde_json::json!({"cedar_ember": {"eligible": true, "grants": []}}),
-            &ClaudeOAuth::default(),
-            now,
-        )
-        .unwrap();
-        assert_eq!(zero.value_metrics[0].values[0].number, 0.0);
+        for block in [
+            serde_json::json!({"eligible": true, "grants": []}),
+            serde_json::json!({"eligible": false, "ineligible_reason": "no_grant", "grants": []}),
+            serde_json::json!({"eligible": false, "ineligible_reason": "plan"}),
+            serde_json::json!({"eligible": false, "ineligible_reason": "account_ineligible"}),
+        ] {
+            let body = serde_json::json!({"cedar_ember": block});
+            let mapped = map_usage_at(StatusCode::OK, &body, &ClaudeOAuth::default(), now).unwrap();
+            let resets = &mapped.value_metrics[0];
+            assert_eq!(resets.id, "claudeRateLimitResets");
+            assert_eq!(resets.values[0].number, 0.0, "{body}");
+            assert!(resets.reset_credits.is_empty());
+            assert!(resets.expiries_at.is_empty());
+        }
 
         for mut body in [
             serde_json::json!({"cedar_ember": {"eligible": false, "ineligible_reason": "cli_version"}}),
+            serde_json::json!({"cedar_ember": {"eligible": false, "ineligible_reason": "surface", "grants": []}}),
+            serde_json::json!({"cedar_ember": {"eligible": false, "ineligible_reason": "unknown", "grants": []}}),
+            serde_json::json!({"cedar_ember": {"ineligible_reason": "no_grant", "grants": []}}),
+            serde_json::json!({"cedar_ember": {"eligible": true, "grants": [{}]}}),
             serde_json::json!({"cedar_ember": {"eligible": true}}),
             serde_json::json!({}),
         ] {
@@ -823,28 +836,33 @@ mod tests {
             );
         }
 
-        // Real eligibility revocation, unknown ineligibility, malformed metadata, or authoritative
-        // empty grants must supersede the prior positive state.
+        // A confirmed empty inventory replaces the prior positive count.
+        for block in [
+            serde_json::json!({"eligible": false, "ineligible_reason": "no_grant", "grants": []}),
+            serde_json::json!({"eligible": true, "grants": []}),
+        ] {
+            let body = serde_json::json!({"cedar_ember": block});
+            let mut mapped =
+                map_usage_at(StatusCode::OK, &body, &ClaudeOAuth::default(), t1).unwrap();
+            retain_known_resets(&mut mapped.value_metrics, Some(&previous), &body, t1);
+            let resets = &mapped.value_metrics[0];
+            assert_eq!(resets.values[0].number, 0.0);
+            assert!(resets.reset_credits.is_empty());
+            assert!(resets.expiries_at.is_empty());
+        }
+
+        // Malformed or unexplained answers clear the inventory without confirming zero.
         for mut body in [
             serde_json::json!({"cedar_ember": {"eligible": false}}),
-            serde_json::json!({"cedar_ember": {"eligible": false, "ineligible_reason": "plan"}}),
-            serde_json::json!({"cedar_ember": {"eligible": false, "ineligible_reason": "account_ineligible"}}),
             serde_json::json!({"cedar_ember": {"eligible": false, "ineligible_reason": ""}}),
             serde_json::json!({"cedar_ember": null}),
             serde_json::json!({"cedar_ember": {"eligible": true}}),
-            serde_json::json!({"cedar_ember": {"eligible": true, "grants": []}}),
         ] {
             body["five_hour"] = serde_json::json!({"utilization": 10});
             let mut mapped =
                 map_usage_at(StatusCode::OK, &body, &ClaudeOAuth::default(), t1).unwrap();
             retain_known_resets(&mut mapped.value_metrics, Some(&previous), &body, t1);
-            assert!(
-                mapped
-                    .value_metrics
-                    .iter()
-                    .all(|metric| metric.values[0].number == 0.0),
-                "{body}"
-            );
+            assert!(mapped.value_metrics.is_empty(), "{body}");
         }
     }
 
