@@ -21,8 +21,18 @@ const firstPlugin = application.indexOf('.plugin(', builderStart);
 if (firstPlugin !== singleInstance) {
   throw new Error('The single-instance plugin must remain the first registered Tauri plugin.');
 }
-if (!application.includes('window::activate_existing_instance(app);')) {
-  throw new Error('A second launch must activate the existing OpenQuota window.');
+const nextPlugin = application.indexOf('.plugin(', singleInstance + 1);
+const singleInstanceBlock =
+  nextPlugin < 0
+    ? application.slice(singleInstance)
+    : application.slice(singleInstance, nextPlugin);
+if (
+  !/\.run_on_main_thread\(/.test(singleInstanceBlock) ||
+  !/window::activate_existing_instance\(&?[a-zA-Z0-9_]+\);/.test(singleInstanceBlock)
+) {
+  throw new Error(
+    'A second launch must activate the existing OpenQuota window on the main thread.',
+  );
 }
 
 console.log('Single-instance remains the first Tauri plugin and activates the existing window.');
