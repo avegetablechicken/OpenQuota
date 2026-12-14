@@ -130,7 +130,10 @@ fn register_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), String> {
     app.global_shortcut()
         .on_shortcut(shortcut, |app, _, event| {
             if event.state == ShortcutState::Released {
-                toggle_main_window(app);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    toggle_main_window(&handle);
+                });
             }
         })
         .map_err(|_| {
@@ -236,7 +239,10 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        window::activate_existing_instance(app);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            window::activate_existing_instance(&handle);
+        });
     }));
 
     let app = builder

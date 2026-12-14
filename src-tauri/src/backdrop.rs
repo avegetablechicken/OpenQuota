@@ -131,8 +131,11 @@ pub fn capture(w: &WebviewWindow, monitor: &Monitor, x: f64, y: f64, width: f64)
         w: right - left,
         ..screen
     };
+    // Read the screen before locking CACHE: `grab` may hop to the GTK main
+    // thread, which also locks CACHE when handling window movement.
+    let grabbed = grab(w, column).and_then(frost);
     let mut cache = lock_cache();
-    let image = if let Some(png) = grab(&column).and_then(frost) {
+    let image = if let Some(png) = grabbed {
         cache.area = column;
         cache.wallpaper = None;
         Some(png)
@@ -202,7 +205,22 @@ fn emit(w: &WebviewWindow, area: &Area, x: f64, y: f64, png: Option<Vec<u8>>) {
 }
 
 /// The screen in `area` at backdrop resolution, as X11 lets any client read it.
-fn grab(area: &Area) -> Option<(Vec<f32>, usize, usize)> {
+fn grab(w: &WebviewWindow, area: Area) -> Option<(Vec<f32>, usize, usize)> {
+    if gtk::is_initialized_main_thread() {
+        return grab_on_main_thread(area);
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    w.run_on_main_thread(move || {
+        let _ = tx.send(grab_on_main_thread(area));
+    })
+    .ok()?;
+    rx.recv().ok().flatten()
+}
+
+fn grab_on_main_thread(area: Area) -> Option<(Vec<f32>, usize, usize)> {
+    if !gtk::is_initialized_main_thread() {
+        return None;
+    }
     let display = gdk::Display::default()?;
     if display.type_().name() != "GdkX11Display" {
         return None;
@@ -439,5 +457,17 @@ mod tests {
         assert_eq!(solid("#xyzxyz", 1, 1), None);
         // Six bytes, but 'é' spans a slice boundary.
         assert_eq!(solid("#aééb", 1, 1), None);
+    }
+
+    #[test]
+    fn grab_returns_none_without_gtk_main_thread() {
+        let area = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 320.0,
+            h: 480.0,
+            scale: 1.0,
+        };
+        assert!(grab_on_main_thread(area).is_none());
     }
 }
