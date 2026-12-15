@@ -4,6 +4,7 @@ mod appearance;
 #[cfg(target_os = "linux")]
 mod backdrop;
 mod child_process;
+mod client_versions;
 mod codex_environment;
 mod commands;
 mod desktop_integration;

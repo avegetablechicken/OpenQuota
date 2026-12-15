@@ -3041,6 +3041,7 @@ dependencies = [
  "gtk",
  "ipnet",
  "libc",
+ "memchr",
  "native-tls",
  "notify-rust",
  "objc2",

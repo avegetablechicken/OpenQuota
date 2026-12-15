@@ -15,7 +15,7 @@ use tempfile::tempdir;
 
 use super::{
     auth::{DevinAuth, DevinAuthStore, DEFAULT_API_SERVER_URL},
-    client::{DevinClient, CLOUD_COMPAT_VERSION},
+    client::DevinClient,
     definition,
     mapper::{map_user_status_response, DAY_PERIOD_SECONDS, WEEK_PERIOD_SECONDS},
     select_failure, DevinError, DevinProvider,
@@ -348,9 +348,10 @@ fn connect_request_uses_the_expected_path_headers_and_metadata_shape() {
     let body: Value = serde_json::from_str(body).unwrap();
     assert_eq!(body["metadata"]["apiKey"], "wire-secret");
     assert_eq!(body["metadata"]["ideName"], "devin");
-    assert_eq!(body["metadata"]["ideVersion"], CLOUD_COMPAT_VERSION);
+    let (ide, extension) = crate::client_versions::devin();
+    assert_eq!(body["metadata"]["ideVersion"], ide.as_str());
     assert_eq!(body["metadata"]["extensionName"], "devin");
-    assert_eq!(body["metadata"]["extensionVersion"], CLOUD_COMPAT_VERSION);
+    assert_eq!(body["metadata"]["extensionVersion"], extension.as_str());
     assert_eq!(body["metadata"]["locale"], "en");
 }
 

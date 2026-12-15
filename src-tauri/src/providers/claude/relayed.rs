@@ -9,8 +9,8 @@ use serde_json::Value;
 use super::{
     auth::{api_base, profile_url, reset_rate_limits_url, ClaudeOAuth},
     client::{
-        profile_request, read_usage, redeem_reset_credit_request, usage_request, UsageResponse,
-        LEGACY_USER_AGENT, OFFICIAL_USAGE_URL, RESET_STATUS_QUERY, USAGE_QUERY, USAGE_USER_AGENT,
+        claude_agent, profile_request, read_usage, redeem_reset_credit_request, usage_request,
+        UsageResponse, LEGACY_USER_AGENT, OFFICIAL_USAGE_URL, RESET_STATUS_QUERY, USAGE_QUERY,
     },
     mapper::map_usage_at,
     reset_claim::{ClaimOwner, ResetClaimLogin, ResetClaims},
@@ -34,7 +34,7 @@ pub(crate) fn reading(send: RelaySend<'_>, now: DateTime<Utc>) -> Result<Reading
         let response = send(&request).map_err(ReadingError::Failed)?;
         read_usage(&response).map_err(failed)
     };
-    let mut usage = ask(USAGE_USER_AGENT, true)?;
+    let mut usage = ask(claude_agent(), true)?;
     // As the official provider: Claude Code's older agent only when the current one is limited,
     // and only its success replaces the first answer.
     if usage.0 == StatusCode::TOO_MANY_REQUESTS {
@@ -84,7 +84,7 @@ impl ResetClaimLogin for RelayedLogin<'_> {
             OFFICIAL_USAGE_URL,
             RELAYED_TOKEN,
             RESET_STATUS_QUERY,
-            USAGE_USER_AGENT,
+            claude_agent(),
             true,
         )
         .map_err(|_| ())?;

@@ -71,9 +71,6 @@ pub enum CloudUserAgent {
     Agy,
 }
 
-/// The Antigravity release OpenQuota's Cloud Code requests name.
-const ANTIGRAVITY_CLIENT_VERSION: &str = "3.0.0";
-
 impl CloudUserAgent {
     fn header(self) -> String {
         match self {
@@ -82,10 +79,6 @@ impl CloudUserAgent {
         }
     }
 }
-
-/// The Antigravity CLI version and changelist the quota requests present.
-const AGY_CLIENT_VERSION: &str = "1.5.12";
-const AGY_CLIENT_CHANGELIST: &str = "1024904911";
 
 /// The operating system and architecture under Go's names, as both clients report them.
 fn go_os_arch() -> (&'static str, &'static str) {
@@ -106,15 +99,19 @@ fn go_os_arch() -> (&'static str, &'static str) {
 /// uses the desktop client for plan discovery; quota requests use the CLI client below.
 fn antigravity_user_agent() -> String {
     let (os, arch) = go_os_arch();
-    format!("antigravity/{ANTIGRAVITY_CLIENT_VERSION} {os}/{arch}")
+    format!(
+        "antigravity/{} {os}/{arch}",
+        crate::client_versions::antigravity()
+    )
 }
 
 /// Cloud Code exposes Gemini quota pools to the versioned CLI client.
 fn agy_user_agent() -> String {
+    let (version, cl) = crate::client_versions::agy();
     let (os, arch) = go_os_arch();
     format!(
-        "antigravity/cli/{AGY_CLIENT_VERSION} (aidev_client; os_type={os}; arch={arch}; \
-         cl={AGY_CLIENT_CHANGELIST}; auth_method=consumer)"
+        "antigravity/cli/{version} (aidev_client; os_type={os}; arch={arch}; \
+         cl={cl}; auth_method=consumer)"
     )
 }
 
@@ -365,10 +362,11 @@ mod tests {
     #[test]
     fn the_cli_agent_names_its_version_and_go_system() {
         let (os, arch) = super::go_os_arch();
+        let (version, cl) = crate::client_versions::agy();
         assert_eq!(
             super::agy_user_agent(),
             format!(
-                "antigravity/cli/1.5.12 (aidev_client; os_type={os}; arch={arch}; cl=1024904911; auth_method=consumer)"
+                "antigravity/cli/{version} (aidev_client; os_type={os}; arch={arch}; cl={cl}; auth_method=consumer)"
             )
         );
     }
@@ -376,14 +374,19 @@ mod tests {
     #[test]
     fn antigravity_agent_names_a_versioned_client_on_this_system() {
         let agent = antigravity_user_agent();
-        assert!(agent.starts_with("antigravity/3.0.0 "), "{agent}");
+        let desktop = crate::client_versions::antigravity();
+        let (version, cl) = crate::client_versions::agy();
+        assert!(
+            agent.starts_with(&format!("antigravity/{desktop} ")),
+            "{agent}"
+        );
         let cli = CloudUserAgent::Agy.header();
-        assert!(cli.starts_with("antigravity/cli/1.5.12 (aidev_client; "));
-        assert!(cli.ends_with("cl=1024904911; auth_method=consumer)"));
+        assert!(cli.starts_with(&format!("antigravity/cli/{version} (aidev_client; ")));
+        assert!(cli.ends_with(&format!("cl={cl}; auth_method=consumer)")));
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        assert_eq!(agent, "antigravity/3.0.0 darwin/arm64");
+        assert_eq!(agent, format!("antigravity/{desktop} darwin/arm64"));
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        assert_eq!(agent, "antigravity/3.0.0 windows/amd64");
+        assert_eq!(agent, format!("antigravity/{desktop} windows/amd64"));
     }
 
     fn client(base: &str) -> AntigravityClient {

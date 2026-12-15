@@ -64,7 +64,7 @@ const OAUTH_SCOPES: &str =
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 // Banked resets (`cedar_ember`) require a Claude Code 2.1.280+ CLI User-Agent;
 // 2.1.322 also exposes Fable weekly-refund metadata (`gives_back_weekly`).
-pub(crate) const USAGE_USER_AGENT: &str = "claude-cli/2.1.322 (external, cli)";
+pub(crate) use crate::client_versions::claude_agent;
 pub(crate) const LEGACY_USER_AGENT: &str = "claude-code/2.1.69";
 /// The usage endpoint of Claude's own OAuth host.
 pub(crate) const OFFICIAL_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -102,7 +102,7 @@ pub(crate) fn profile_request(url: &str, token: &str) -> UpstreamRequest {
         .header("Accept", "application/json")
         .header("anthropic-beta", OAUTH_BETA)
         .header("x-app", "cli")
-        .header("User-Agent", USAGE_USER_AGENT)
+        .header("User-Agent", claude_agent())
 }
 
 /// Claude Code's request to redeem one banked reset; `request_id` makes a retry redeem it at
@@ -125,7 +125,7 @@ pub(crate) fn redeem_reset_credit_request(
     .header("Accept", "application/json")
     .header("anthropic-beta", OAUTH_BETA)
     .header("x-app", "cli")
-    .header("User-Agent", USAGE_USER_AGENT)
+    .header("User-Agent", claude_agent())
 }
 
 /// Reads a usage answer, with its retry delay and the server clock's offset.
@@ -252,13 +252,7 @@ impl ClaudeClient {
         let prev_rate_limits = existing
             .as_ref()
             .map_or(0, |state| state.consecutive_rate_limits);
-        match self.fetch_usage_once(
-            token,
-            &config.usage_url,
-            USAGE_QUERY,
-            USAGE_USER_AGENT,
-            true,
-        ) {
+        match self.fetch_usage_once(token, &config.usage_url, USAGE_QUERY, claude_agent(), true) {
             Ok(supplemental) if supplemental.0.is_success() => {
                 if let Ok(mut states) = self.supplemental_usage_state.lock() {
                     states.insert(
@@ -369,7 +363,7 @@ impl ClaudeClient {
             token,
             &config.usage_url,
             RESET_STATUS_QUERY,
-            USAGE_USER_AGENT,
+            claude_agent(),
             true,
         )?;
         Ok((status, body))
@@ -865,18 +859,18 @@ mod tests {
         assert_eq!(requests.len(), 13);
         let expected_agents = [
             super::LEGACY_USER_AGENT,
-            super::USAGE_USER_AGENT,
+            super::claude_agent(),
             super::LEGACY_USER_AGENT,
             super::LEGACY_USER_AGENT,
-            super::USAGE_USER_AGENT,
+            super::claude_agent(),
             super::LEGACY_USER_AGENT,
-            super::USAGE_USER_AGENT,
+            super::claude_agent(),
             super::LEGACY_USER_AGENT,
-            super::USAGE_USER_AGENT,
+            super::claude_agent(),
             super::LEGACY_USER_AGENT,
-            super::USAGE_USER_AGENT,
+            super::claude_agent(),
             super::LEGACY_USER_AGENT,
-            super::USAGE_USER_AGENT,
+            super::claude_agent(),
         ];
         for (index, agent) in expected_agents.iter().enumerate() {
             let request = requests[index].to_ascii_lowercase();
@@ -886,7 +880,7 @@ mod tests {
             );
             assert_eq!(
                 request.contains("x-app: cli"),
-                *agent == super::USAGE_USER_AGENT
+                *agent == super::claude_agent()
             );
         }
         assert!(requests[0].starts_with("GET /usage?cedar_ember=1 HTTP/1.1"));
@@ -936,7 +930,7 @@ mod tests {
             let requests: Vec<_> = receiver.try_iter().collect();
             assert_eq!(requests.len(), 2);
             assert!(requests[0].contains(super::LEGACY_USER_AGENT));
-            assert!(requests[1].contains(super::USAGE_USER_AGENT));
+            assert!(requests[1].contains(super::claude_agent()));
         }
     }
 

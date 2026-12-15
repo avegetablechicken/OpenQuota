@@ -51,6 +51,7 @@ impl CopilotClient {
     }
 
     pub(super) fn fetch_usage(&self, token: &str) -> Result<CopilotResponse, CopilotError> {
+        let (editor, chat) = crate::client_versions::copilot();
         let started = std::time::Instant::now();
         let response = self
             .client
@@ -59,9 +60,9 @@ impl CopilotClient {
             .get(&self.usage_url)
             .header("Authorization", format!("token {token}"))
             .header("Accept", "application/json")
-            .header("Editor-Version", "vscode/1.96.2")
-            .header("Editor-Plugin-Version", "copilot-chat/0.26.7")
-            .header("User-Agent", "GitHubCopilotChat/0.26.7")
+            .header("Editor-Version", format!("vscode/{editor}"))
+            .header("Editor-Plugin-Version", format!("copilot-chat/{chat}"))
+            .header("User-Agent", format!("GitHubCopilotChat/{chat}"))
             .header("X-GitHub-Api-Version", "2025-04-01")
             .send()
             .map_err(|_| {
@@ -217,8 +218,13 @@ mod tests {
         let request = request.recv_timeout(Duration::from_secs(1)).unwrap();
         let lower = request.to_ascii_lowercase();
         assert!(lower.contains("authorization: token secret-token"));
-        assert!(lower.contains("editor-version: vscode/1.96.2"));
-        assert!(lower.contains("editor-plugin-version: copilot-chat/0.26.7"));
+        let (editor, chat) = crate::client_versions::copilot();
+        assert!(lower.contains(&format!("editor-version: vscode/{editor}").to_ascii_lowercase()));
+        assert!(lower
+            .contains(&format!("editor-plugin-version: copilot-chat/{chat}").to_ascii_lowercase()));
+        assert!(
+            lower.contains(&format!("user-agent: githubcopilotchat/{chat}").to_ascii_lowercase())
+        );
         assert!(lower.contains("x-github-api-version: 2025-04-01"));
         handle.join().unwrap();
     }

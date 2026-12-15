@@ -6,7 +6,6 @@ use serde_json::Value;
 use super::{auth::DevinAuth, DevinError};
 
 const CLOUD_SERVICE: &str = "exa.seat_management_pb.SeatManagementService";
-pub(super) const CLOUD_COMPAT_VERSION: &str = "1.108.2";
 
 pub(super) struct DevinResponse {
     pub status: StatusCode,
@@ -35,6 +34,7 @@ impl DevinClient {
 
     pub fn fetch_user_status(&self, auth: &DevinAuth) -> Result<DevinResponse, DevinError> {
         let url = user_status_url(auth.effective_api_server_url())?;
+        let (ide, extension) = crate::client_versions::devin();
         let started = std::time::Instant::now();
         let response = self
             .client
@@ -47,9 +47,9 @@ impl DevinClient {
                 "metadata": {
                     "apiKey": auth.api_key.as_str(),
                     "ideName": "devin",
-                    "ideVersion": CLOUD_COMPAT_VERSION,
+                    "ideVersion": ide,
                     "extensionName": "devin",
-                    "extensionVersion": CLOUD_COMPAT_VERSION,
+                    "extensionVersion": extension,
                     "locale": "en"
                 }
             }))
