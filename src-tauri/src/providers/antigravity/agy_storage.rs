@@ -2,16 +2,17 @@
 //! `gemini`/`antigravity`, or `antigravity-oauth-token` beside its settings in
 //! `~/.gemini/antigravity-cli`.
 //!
-//! `agy` (1.5.29, its `compositeTokenStorage`) decides it once per run, from its own environment:
-//! - the file alone when `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is `true`, when its environment has no
-//!   usable keyring (an SSH session, no D-Bus session bus, a container, WSL), or when it recorded
-//!   a keyring timeout within the last hour (`cache/antigravity-keyring-unavailable`);
+//! `agy` (1.5.29, its `compositeTokenStorage`) decides it once per run, from its environment:
+//! - the file alone when `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is `true`, when the host/session has
+//!   no usable keyring (no D-Bus session bus, a container, WSL), or when `agy` recorded a keyring
+//!   timeout within the last hour (`cache/antigravity-keyring-unavailable`);
 //! - otherwise the item first. Holding a login, the item's is used, whatever the file holds; the
 //!   file's only when the item holds none, cannot be read, holds nothing `agy` could use, or does
 //!   not answer within five seconds.
 //!
-//! OpenQuota decides it the same way from its own environment, as `agy` started from it would,
-//! and writes a renewal back to the place the login was read from.
+//! OpenQuota itself is a desktop application, so incoming `SSH_*` variables inherited from a shell
+//! that launched or restarted it never put it into file-only mode. It writes a renewal back to the
+//! place the login was read from.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::{
@@ -97,12 +98,6 @@ fn without_keyring(env: &dyn Environment) -> Option<&'static str> {
         if !env.is_socket(&socket) {
             return Some("no D-Bus session bus");
         }
-    }
-    if ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"]
-        .into_iter()
-        .any(set)
-    {
-        return Some("an SSH session");
     }
     let wsl = set("WSL_DISTRO_NAME")
         || set("WSL_INTEROP")
@@ -328,18 +323,21 @@ mod tests {
     }
 
     #[test]
+    fn ssh_env_vars_do_not_put_desktop_openquota_in_file_only_mode() {
+        for name in ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"] {
+            let mut env = Fake::default();
+            env.vars.insert(name, "10.0.0.2 5000 22");
+            assert_eq!(decide(&env, dir()), AgyStorage::ItemFirst);
+        }
+    }
+
+    #[test]
     fn agy_keeps_to_its_file_where_it_finds_no_usable_keyring() {
         let with = |name, value| {
             let mut env = Fake::default();
             env.vars.insert(name, value);
             decide(&env, dir())
         };
-        for name in ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION"] {
-            assert_eq!(
-                with(name, "10.0.0.2 5000 22"),
-                AgyStorage::File("an SSH session")
-            );
-        }
         for name in ["WSL_DISTRO_NAME", "WSL_INTEROP"] {
             assert_eq!(with(name, "Ubuntu"), AgyStorage::File("WSL"));
         }
@@ -492,8 +490,7 @@ mod tests {
             ..Default::default()
         });
         let mut env = Fake::default();
-        env.vars
-            .insert("SSH_CONNECTION", "10.0.0.2 5000 10.0.0.1 22");
+        env.vars.insert(FORCE_FILE, "true");
         let shared = agy(&item, home.path(), env);
         assert_eq!(shared.read(), Ok(None));
         assert!(shared
