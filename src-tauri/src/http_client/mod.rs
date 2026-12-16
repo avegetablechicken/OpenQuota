@@ -44,6 +44,14 @@ pub fn set_provider_proxies(proxies: &std::collections::BTreeMap<String, String>
         .unwrap_or_else(|error| error.into_inner()) = proxies.clone();
 }
 
+pub fn provider_proxy(provider_id: &str) -> Option<String> {
+    PROVIDER_PROXIES
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(provider_id)
+        .cloned()
+}
+
 pub fn validate_proxy_url(value: &str) -> Result<(), String> {
     let invalid = || {
         "Enter a valid HTTP, HTTPS, SOCKS5 or SOCKS5H proxy URL without a path, query or fragment."
@@ -120,12 +128,7 @@ impl ProviderClient {
     }
 
     pub fn current(&self) -> Result<Client, reqwest::Error> {
-        let proxy = PROVIDER_PROXIES
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&self.provider_id)
-            .cloned();
-        self.current_with_proxy(proxy)
+        self.current_with_proxy(provider_proxy(&self.provider_id))
     }
 
     fn current_with_proxy(&self, proxy: Option<String>) -> Result<Client, reqwest::Error> {

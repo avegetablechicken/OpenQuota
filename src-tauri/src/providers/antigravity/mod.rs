@@ -188,7 +188,8 @@ impl AntigravityProvider {
         // The Antigravity CLI reads the account's windows itself; the desktop server and the
         // shared login are the fallback when it is missing or cannot answer.
         if let Some(executable) = cli_path() {
-            match cli_quotas(&executable) {
+            let proxy = crate::http_client::provider_proxy("antigravity");
+            match cli_quotas(&executable, proxy.as_deref()) {
                 Ok(quotas) => {
                     let plan = discover()
                         .and_then(|server| {
@@ -535,14 +536,48 @@ fn cli_path() -> Option<PathBuf> {
         })
 }
 
+/// Applies OpenQuota's configured proxy override for Antigravity to the `agy` subprocess so
+/// GUI launches (which do not inherit interactive shell dotfiles) route `agy usage --json`
+/// through the same proxy as the HTTP client.
+fn apply_cli_proxy_env(command: &mut std::process::Command, proxy: Option<&str>) {
+    const PROXY_VARS: [&str; 7] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "AGY_LLM_GATEWAY_PROXY_URL",
+    ];
+    match proxy {
+        Some(crate::http_client::DIRECT_PROXY) => {
+            for var in PROXY_VARS {
+                command.env_remove(var);
+            }
+            command.env("NO_PROXY", "*").env("no_proxy", "*");
+        }
+        Some(url) if !url.trim().is_empty() => {
+            for var in PROXY_VARS {
+                command.env(var, url);
+            }
+            command
+                .env("NO_PROXY", "localhost,127.0.0.1,::1")
+                .env("no_proxy", "localhost,127.0.0.1,::1");
+        }
+        _ => {}
+    }
+}
+
 /// The windows `agy usage --json` reports (Antigravity CLI 1.5.22 or later), or why it gave none.
 fn cli_quotas(
     executable: &std::path::Path,
+    proxy: Option<&str>,
 ) -> Result<Vec<crate::models::QuotaWindow>, &'static str> {
     let mut command = background_command(executable.as_os_str());
     command
         .args(["usage", "--json"])
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    apply_cli_proxy_env(&mut command, proxy);
     let output = output_with_timeout(&mut command, Duration::from_secs(30))
         .map_err(|_| "the command did not complete")?;
     if !output.status.success() {
@@ -1227,5 +1262,49 @@ mod tests {
             Err(AntigravityError::Unavailable)
         ));
         assert_eq!(server.join().unwrap(), 2);
+    }
+
+    #[test]
+    fn cli_proxy_env_applies_configured_proxy_and_direct_override() {
+        use std::collections::BTreeMap;
+
+        let env_map = |proxy: Option<&str>| -> BTreeMap<String, Option<String>> {
+            let mut command = std::process::Command::new("agy");
+            super::apply_cli_proxy_env(&mut command, proxy);
+            command
+                .get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|val| val.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect()
+        };
+
+        let proxied = env_map(Some("http://127.0.0.1:8787"));
+        assert_eq!(
+            proxied.get("AGY_LLM_GATEWAY_PROXY_URL"),
+            Some(&Some("http://127.0.0.1:8787".to_owned()))
+        );
+        assert_eq!(
+            proxied.get("HTTPS_PROXY"),
+            Some(&Some("http://127.0.0.1:8787".to_owned()))
+        );
+        assert_eq!(
+            proxied.get("HTTP_PROXY"),
+            Some(&Some("http://127.0.0.1:8787".to_owned()))
+        );
+        assert_eq!(
+            proxied.get("NO_PROXY"),
+            Some(&Some("localhost,127.0.0.1,::1".to_owned()))
+        );
+
+        let direct = env_map(Some(crate::http_client::DIRECT_PROXY));
+        assert_eq!(direct.get("AGY_LLM_GATEWAY_PROXY_URL"), Some(&None));
+        assert_eq!(direct.get("HTTPS_PROXY"), Some(&None));
+        assert_eq!(direct.get("NO_PROXY"), Some(&Some("*".to_owned())));
+
+        assert!(env_map(None).is_empty());
     }
 }
